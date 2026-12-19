@@ -541,21 +541,22 @@ Correlation <- jaspNg::jasp_analysis(
             xlbl <- disp_vars[i]
             ylbl <- disp_vars[j]
           }
-          sp <- jaspGraphsNg::jg_scatter(
+          sp <- .plot_scatter_with_pi(
             x = xv,
             y = yv,
             row_ids = rids_all[ok],
             x_label = xlbl,
             y_label = ylbl,
-            regression = TRUE,
             regression_type = "linear",
-            regression_ci = isTRUE(opts$scatter_plot_ci),
+            show_ci = isTRUE(opts$scatter_plot_ci),
             ci_level = opts$scatter_plot_ci_level,
+            show_pi = isTRUE(opts$scatter_plot_prediction_interval),
+            pi_level = opts$scatter_plot_prediction_interval_level,
             marginal = isTRUE(opts$scatter_plot_density),
             width = 460L, height = 340L
           )
           pid <- if (p == 2L) "scatterPlot" else paste0("scatterPlot_", i, "_", j)
-          report$plot(pid, paste0(disp_vars[i], " vs ", disp_vars[j]), sp, width = 460L, height = 340L)
+          if (!is.null(sp)) report$plot(pid, paste0(disp_vars[i], " vs ", disp_vars[j]), sp, width = 460L, height = 340L)
         }
       }
     } else {
@@ -602,9 +603,9 @@ Correlation <- jaspNg::jasp_analysis(
           cmat[i, j] <- r_ij; cmat[j, i] <- r_ij
         }
       }
-      hm <- .plot_cor_heatmap(cmat, disp_vars, method_label = r_title[[m]])
+      hm <- .plot_cor_heatmap(cmat, disp_vars, method_label = r_title[[m]], width = 440L, height = 360L)
       if (!is.null(hm)) {
-        report$plot(paste0("heatmap_", m), paste0("Heatmap: ", r_title[[m]]), hm, width = 460L, height = 400L)
+        report$plot(paste0("heatmap_", m), paste0("Heatmap: ", r_title[[m]]), hm, width = 440L, height = 360L)
       }
     }
   }

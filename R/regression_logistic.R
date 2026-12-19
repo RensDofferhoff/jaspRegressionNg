@@ -658,15 +658,18 @@ RegressionLogistic <- jaspNg::jasp_analysis(
         cs <- amap$o2s[[pv]]
         pv_disp <- .col_disp(data, pv)
         ivp_idx <- ivp_idx + 1L
-        p <- if (pv %in% facs) {
-          .plot_factor_residuals(amap$safe_df[[cs]], y_val, row_ids = rids,
-                                 x_label = pv_disp, y_label = y_lbl, add_hline = FALSE)
+        if (pv %in% facs) {
+          p <- .plot_factor_residuals(amap$safe_df[[cs]], y_val, row_ids = rids,
+                                      x_label = pv_disp, y_label = y_lbl, add_hline = FALSE,
+                                      width = 460L, height = 320L)
+          if (!is.null(p)) report$plot(paste0("indepVsPredPlot_", ivp_idx), paste0(pv_disp, " vs. Predicted"), p, width = 460L, height = 320L)
         } else {
-          jaspGraphsNg::jg_scatter(amap$safe_df[[cs]], y_val, row_ids = rids,
-                                   x_label = pv_disp, y_label = y_lbl,
-                                   regression = TRUE, regression_type = reg_t, width = 440L, height = 320L)
+          p <- jaspGraphsNg::jg_scatter(amap$safe_df[[cs]], y_val, row_ids = rids,
+                                        x_label = pv_disp, y_label = y_lbl,
+                                        regression = TRUE, regression_type = reg_t, regression_ci = TRUE,
+                                        width = 460L, height = 340L)
+          if (!is.null(p)) report$plot(paste0("indepVsPredPlot_", ivp_idx), paste0(pv_disp, " vs. Predicted"), p, width = 460L, height = 340L)
         }
-        if (!is.null(p)) report$plot(paste0("indepVsPredPlot_", ivp_idx), paste0(pv_disp, " vs. Predicted"), p, width = 440L, height = 320L)
       } else {
         v_a <- term[1L]; v_b <- term[2L]
         fac_in <- term[term %in% facs]
@@ -712,8 +715,8 @@ RegressionLogistic <- jaspNg::jasp_analysis(
               sm$estimate <- sm$mean; sm$lo <- sm$mean - sm$ci; sm$hi <- sm$mean + sm$ci
               p <- .plot_multi_interval(sm, x_col = "xv", grp_col = "grp",
                                         x_label = x_disp, y_label = y_lbl, grp_label = g_lbl,
-                                        width = 440L, height = 320L)
-              if (!is.null(p)) report$plot(paste0("indepVsPredPlot_", ivp_idx), paste0(x_disp, " * ", g_disp, " vs. Predicted"), p, width = 440L, height = 320L)
+                                        width = 460L, height = 320L)
+              if (!is.null(p)) report$plot(paste0("indepVsPredPlot_", ivp_idx), paste0(x_disp, " * ", g_disp, " vs. Predicted"), p, width = 460L, height = 320L)
             }
           } else {
             p <- jaspGraphsNg::jg_scatter(
@@ -728,9 +731,9 @@ RegressionLogistic <- jaspNg::jasp_analysis(
               regression = TRUE,
               regression_type = reg_t,
               regression_ci = FALSE,
-              width = 440L, height = 320L
+              width = 460L, height = 340L
             )
-            report$plot(paste0("indepVsPredPlot_", ivp_idx), paste0(x_disp, " * ", g_disp, " vs. Predicted"), p, width = 440L, height = 320L)
+            report$plot(paste0("indepVsPredPlot_", ivp_idx), paste0(x_disp, " * ", g_disp, " vs. Predicted"), p, width = 460L, height = 340L)
           }
         }
       }
@@ -750,15 +753,17 @@ RegressionLogistic <- jaspNg::jasp_analysis(
       p_roc <- .plot_roc_or_pr(fpr, tpr, cuts, x_label = "False Positive Rate (1 - Specificity)",
                                y_label = "True Positive Rate (Sensitivity)", add_diag = TRUE,
                                show_labels = isTRUE(opts$roc_plot_cutoff_label),
-                               cutoff_step = opts$roc_plot_cutoff_step)
-      report$plot("rocPlot", "ROC Curve", p_roc, width = 440L, height = 340L)
+                               cutoff_step = opts$roc_plot_cutoff_step,
+                               width = 420L, height = 340L)
+      report$plot("rocPlot", "ROC Curve", p_roc, width = 420L, height = 340L)
     }
     if (isTRUE(opts$precision_recall_plot)) {
       p_pr <- .plot_roc_or_pr(tpr, prec, cuts, x_label = "Recall (Sensitivity)",
                               y_label = "Precision (PPV)", add_diag = FALSE,
                               show_labels = isTRUE(opts$precision_recall_plot_cutoff_label),
-                              cutoff_step = opts$precision_recall_plot_cutoff_step)
-      report$plot("prPlot", "Precision-Recall Curve", p_pr, width = 440L, height = 340L)
+                              cutoff_step = opts$precision_recall_plot_cutoff_step,
+                              width = 420L, height = 340L)
+      report$plot("prPlot", "Precision-Recall Curve", p_pr, width = 420L, height = 340L)
     }
   }
 

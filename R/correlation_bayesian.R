@@ -538,23 +538,70 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
     }
   }
 
-  # Matrix Plot
+  # Matrix Plot (upper scatter, diagonal histogram/label, lower posterior curves)
   if (isTRUE(opts$matrix_plot)) {
     m_first <- methods[1L]
-    smat <- diag(1, p)
-    for (i in seq_len(p - 1L)) {
-      for (j in (i + 1L):p) {
-        sided <- ci_res[[paste0(i, ":", j)]][[m_first]][[alt_r]]
-        val <- if (!is.null(sided)) .format_bf_value(sided$bf, opts$bayes_factor_type) else NA_real_
-        smat[i, j] <- val; smat[j, i] <- val
+    use_ranks_m <- !isTRUE(opts$pearson)
+    lower_panels <- list()
+    if (isTRUE(opts$matrix_plot_posterior)) {
+      max_pm <- min(p, 6L)
+      for (i in seq.int(2L, max_pm)) {
+        for (j in seq_len(i - 1L)) {
+          key_m <- paste0(j, ":", i)
+          bf_m <- ci_res[[key_m]][[m_first]]
+          rec_m <- core[[key_m]]
+          if (!is.null(bf_m) && !is.null(rec_m) && rec_m$n >= 3L) {
+            lines_m <- .bcor_lines_step(
+              x = rec_m$x, y = rec_m$y, bf_obj = bf_m, alt_r = alt_r,
+              need_post = TRUE, need_rob = FALSE, need_seq = FALSE
+            )
+            pl_m <- lines_m$post
+            sided_m <- bf_m[[alt_r]]
+            if (!is.null(pl_m) && !is.null(pl_m$xDomain) && length(pl_m$xDomain) >= 2L) {
+              keep_m <- if (identical(alt_r, "greater")) {
+                pl_m$xDomain >= 0
+              } else if (identical(alt_r, "less")) {
+                pl_m$xDomain <= 0
+              } else {
+                rep(TRUE, length(pl_m$xDomain))
+              }
+              med_m <- if (!is.null(sided_m) && is.finite(sided_m$posteriorMedian)) sided_m$posteriorMedian else pl_m$posteriorMedian
+              lo_m <- if (!is.null(sided_m) && is.finite(sided_m$lowerCi)) sided_m$lowerCi else pl_m$lowerCi
+              hi_m <- if (!is.null(sided_m) && is.finite(sided_m$upperCi)) sided_m$upperCi else pl_m$upperCi
+              lower_panels[[paste0(i, ":", j)]] <- jaspGraphsNg::jg_prior_and_posterior(
+                x = pl_m$xDomain[keep_m],
+                prior_density = pl_m$priorLine[keep_m],
+                posterior_density = pl_m$posteriorLine[keep_m],
+                bf10 = pl_m$bf,
+                median = med_m,
+                ci_lower = lo_m,
+                ci_upper = hi_m,
+                ci_level = opts$ci_level,
+                prior_at_zero = pl_m$priorAtH0,
+                posterior_at_zero = pl_m$posteriorAtH0,
+                parameter_label = stat_lbls[[m_first]],
+                hypothesis = alt_hyp,
+                bf_type = opts$bayes_factor_type,
+                show_pizza = FALSE,
+                show_savage_dickey = FALSE,
+                show_cri = FALSE,
+                width = 145L,
+                height = 145L
+              )
+            }
+          }
+        }
       }
     }
     grid_mp <- .plot_correlation_matrix_grid(
       df_num = df_mat,
       var_labels = disp_vars,
       show_density = isTRUE(opts$matrix_plot_density),
-      stat_mat = smat,
-      stat_prefix = bf_lbl
+      width_cell = 145L,
+      height_cell = 145L,
+      use_ranks = use_ranks_m,
+      lower_panels = lower_panels,
+      scatter_upper = TRUE
     )
     if (!is.null(grid_mp)) report$plot("matrixPlot", "Correlation Matrix Plot", grid_mp, width = 480L, height = 440L)
   }
@@ -567,6 +614,7 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
     if (length(pair_items) == 0L && p == 2L) {
       pair_items <- list(list(vars[1L], vars[2L]))
     }
+    use_ranks_pair <- !isTRUE(opts$pearson)
     for (pk in seq_along(pair_items)) {
       pr <- unlist(pair_items[[pk]], recursive = TRUE, use.names = FALSE)
       if (length(pr) < 2L) next
@@ -588,12 +636,23 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
 
       if (isTRUE(opts$scatter_plot)) {
         ok <- stats::complete.cases(df_mat[[a]], df_mat[[b]])
+        xp <- as.numeric(df_mat[[a]][ok])
+        yp <- as.numeric(df_mat[[b]][ok])
+        xlbl <- disp_vars[a]
+        ylbl <- disp_vars[b]
+        if (isTRUE(use_ranks_pair) && length(xp) > 0L) {
+          xp <- rank(xp, ties.method = "average")
+          yp <- rank(yp, ties.method = "average")
+          xlbl <- paste0("Ranks of ", xlbl)
+          ylbl <- paste0("Ranks of ", ylbl)
+        }
         sp <- jaspGraphsNg::jg_scatter(
-          x = df_mat[[a]][ok], y = df_mat[[b]][ok], row_ids = ext$row_ids[ok],
-          x_label = disp_vars[a], y_label = disp_vars[b],
-          regression = TRUE, regression_type = "linear", regression_ci = TRUE
+          x = xp, y = yp, row_ids = ext$row_ids[ok],
+          x_label = xlbl, y_label = ylbl,
+          regression = TRUE, regression_type = "linear", regression_ci = !isTRUE(use_ranks_pair),
+          width = 460L, height = 340L
         )
-        report$plot(paste0("scatterPair_", pk), paste0("Scatterplot: ", pair_lbl), sp, width = 440L, height = 320L)
+        report$plot(paste0("scatterPair_", pk), paste0("Scatterplot: ", pair_lbl), sp, width = 460L, height = 340L)
       }
 
       if (!is.null(bf_obj) && (isTRUE(opts$prior_posterior_plot) || isTRUE(opts$bf_robustness_plot) || isTRUE(opts$bf_sequential_plot))) {
@@ -607,13 +666,20 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
 
         if (isTRUE(opts$prior_posterior_plot) && !is.null(lines$post)) {
           pl <- lines$post
+          keep <- if (identical(alt_r, "greater")) {
+            pl$xDomain >= 0
+          } else if (identical(alt_r, "less")) {
+            pl$xDomain <= 0
+          } else {
+            rep(TRUE, length(pl$xDomain))
+          }
           med_use <- if (!is.null(sided) && is.finite(sided$posteriorMedian)) sided$posteriorMedian else pl$posteriorMedian
           lo_use <- if (!is.null(sided) && is.finite(sided$lowerCi)) sided$lowerCi else pl$lowerCi
           hi_use <- if (!is.null(sided) && is.finite(sided$upperCi)) sided$upperCi else pl$upperCi
           pp_plt <- jaspGraphsNg::jg_prior_and_posterior(
-            x = pl$xDomain,
-            prior_density = pl$priorLine,
-            posterior_density = pl$posteriorLine,
+            x = pl$xDomain[keep],
+            prior_density = pl$priorLine[keep],
+            posterior_density = pl$posteriorLine[keep],
             bf10 = pl$bf,
             median = med_use,
             ci_lower = lo_use,
@@ -626,9 +692,10 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
             bf_type = opts$bayes_factor_type,
             show_pizza = isTRUE(opts$prior_posterior_plot_additional_testing_info),
             show_savage_dickey = isTRUE(opts$prior_posterior_plot_additional_testing_info),
-            show_cri = isTRUE(opts$prior_posterior_plot_additional_estimation_info)
+            show_cri = isTRUE(opts$prior_posterior_plot_additional_estimation_info),
+            width = 480L, height = 300L
           )
-          report$plot(paste0("priorPost_", pk), paste0("Prior and Posterior: ", pair_lbl), pp_plt, width = 480L, height = 320L)
+          report$plot(paste0("priorPost_", pk), paste0("Prior and Posterior: ", pair_lbl), pp_plt, width = 480L, height = 300L)
         }
 
         if (isTRUE(opts$bf_robustness_plot) && !is.null(lines$rob)) {
@@ -641,7 +708,8 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
             hypothesis = alt_hyp,
             bf_type = opts$bayes_factor_type,
             show_max_bf = isTRUE(opts$bf_robustness_plot_additional_info),
-            show_pizza = isTRUE(opts$bf_robustness_plot_additional_info)
+            show_pizza = isTRUE(opts$bf_robustness_plot_additional_info),
+            width = 480L, height = 320L
           )
           report$plot(paste0("bfRob_", pk), paste0("BF Robustness: ", pair_lbl), rob_plt, width = 480L, height = 320L)
         }
@@ -653,7 +721,8 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
             bf10 = sl[[alt_r]]$sequentialLine,
             hypothesis = alt_hyp,
             bf_type = opts$bayes_factor_type,
-            show_pizza = isTRUE(opts$bf_sequential_plot_additional_info)
+            show_pizza = isTRUE(opts$bf_sequential_plot_additional_info),
+            width = 480L, height = 320L
           )
           report$plot(paste0("bfSeq_", pk), paste0("Sequential Analysis: ", pair_lbl), seq_plt, width = 480L, height = 320L)
         }

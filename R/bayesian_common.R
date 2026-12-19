@@ -591,9 +591,14 @@
         term_label = disp_names[k],
         cond_means = cbma$conditionalmeans[, k],
         cond_sds = cbma$conditionalsd[, k],
-        model_probs = cbma$postprobs
+        model_probs = cbma$postprobs,
+        ci_lower = sum_res$ci_mat[k, 1L],
+        ci_upper = sum_res$ci_mat[k, 2L],
+        ci_level = opts$posterior_summary_plot_ci_level,
+        width = 460L,
+        height = 300L
       )
-      report$plot(paste0("marginalPosterior_", k - 1L), paste0("Marginal Posterior: ", disp_names[k]), p)
+      report$plot(paste0("marginalPosterior_", k - 1L), paste0("Marginal Posterior: ", disp_names[k]), p, width = 460L, height = 300L)
     }
   }
 

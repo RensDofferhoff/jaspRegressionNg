@@ -923,17 +923,21 @@ RegressionLinear <- jaspNg::jasp_analysis(
             res_dep <- yv - stats::weighted.mean(yv, w_use)
             res_pred <- xv - stats::weighted.mean(xv, w_use)
           }
-          p <- jaspGraphsNg::jg_scatter(
+          p <- .plot_scatter_with_pi(
             x = res_pred, y = res_dep, row_ids = rids,
             x_label = paste0("Residuals ", .col_disp(data, pv)),
             y_label = paste0("Residuals ", dep_disp),
-            regression = TRUE, regression_type = "linear",
-            regression_ci = isTRUE(opts$partial_residual_plot_ci),
+            regression_type = "linear",
+            show_ci = isTRUE(opts$partial_residual_plot_ci),
             ci_level = opts$partial_residual_plot_ci_level,
-            width = 440L, height = 320L
+            show_pi = isTRUE(opts$partial_residual_plot_prediction_interval),
+            pi_level = opts$partial_residual_plot_prediction_interval_level,
+            width = 460L, height = 340L
           )
-          report$plot(paste0("partialResidualPlot_", p_idx_c),
-                      paste0("Partial Plot: ", .col_disp(data, pv)), p, width = 440L, height = 320L)
+          if (!is.null(p)) {
+            report$plot(paste0("partialResidualPlot_", p_idx_c),
+                        paste0("Partial Plot: ", .col_disp(data, pv)), p, width = 460L, height = 340L)
+          }
         }
       }
     }
@@ -942,6 +946,8 @@ RegressionLinear <- jaspNg::jasp_analysis(
     final_tvars <- unique(unlist(final$terms, recursive = TRUE, use.names = FALSE))
     mp_vars <- intersect(unique(c(covs, facs)), final_tvars)
     t_ci_m <- stats::qt((1 + opts$marginal_plot_ci_level) / 2, max(final$df_resid, 1L))
+    t_pi_m <- stats::qt((1 + opts$marginal_plot_prediction_interval_level) / 2, max(final$df_resid, 1L))
+    sigma2_m <- if (length(final$RMSE) == 1L && is.finite(final$RMSE)) final$RMSE^2 else NA_real_
     for (j in seq_along(mp_vars)) {
       pv <- mp_vars[j]
       cs <- amap$o2s[[pv]]
@@ -973,9 +979,9 @@ RegressionLinear <- jaspNg::jasp_analysis(
             value_label = dep_disp,
             interval_label = if (isTRUE(opts$marginal_plot_ci)) sprintf("%g%% CI", round(opts$marginal_plot_ci_level * 100)) else "",
             connect_groups = TRUE,
-            width = 440L, height = 320L
+            width = 460L, height = 320L
           )
-          report$plot(paste0("marginalPlot_", j), paste0("Marginal Plot: ", pv_disp), p, width = 440L, height = 320L)
+          report$plot(paste0("marginalPlot_", j), paste0("Marginal Plot: ", pv_disp), p, width = 460L, height = 320L)
         }
       } else {
         x_obs <- as.numeric(amap$safe_df[[cs]])
@@ -1004,31 +1010,33 @@ RegressionLinear <- jaspNg::jasp_analysis(
           ax_y <- jaspGraphsNg::vl_axis(title = dep_disp)
           sc_x <- jaspGraphsNg::vl_scale(zero = FALSE)
           sc_y <- jaspGraphsNg::vl_scale(zero = FALSE)
-          mp_layers <- list(
-            jaspGraphsNg::vl_chart(pts_df) |>
-              jaspGraphsNg::vl_mark_point(filled = TRUE, size = 34, opacity = 0.55) |>
-              jaspGraphsNg::vl_params(jaspGraphsNg::vl_select_points()) |>
-              jaspGraphsNg::vl_encode(
-                x = jaspGraphsNg::vl_q("x", axis = ax_x, scale = sc_x),
-                y = jaspGraphsNg::vl_q("y", axis = ax_y, scale = sc_y),
-                tooltip = list(
-                  jaspGraphsNg::vl_tooltip("_row_id", title = "Row", type = "quantitative"),
-                  jaspGraphsNg::vl_tooltip("x", title = pv_disp, type = "quantitative"),
-                  jaspGraphsNg::vl_tooltip("y", title = dep_disp, type = "quantitative")
-                )
-              )
-          )
-          if (isTRUE(opts$marginal_plot_ci)) {
+          # Canonical z-order: [area (CI), circle (selectable points), line (fit), *(optional PI lines)]
+          mp_layers <- list()
+          if (isTRUE(opts$marginal_plot_ci) && any(is.finite(se_v))) {
             mp_layers[[length(mp_layers) + 1L]] <- jaspGraphsNg::vl_chart(pred_df) |>
-              jaspGraphsNg::vl_mark_area(opacity = 0.2, clip = TRUE) |>
+              jaspGraphsNg::vl_mark_area(opacity = 0.22, clip = TRUE) |>
               jaspGraphsNg::vl_encode(
                 x = jaspGraphsNg::vl_q("x", axis = ax_x, scale = sc_x),
                 y = jaspGraphsNg::vl_q("lo", axis = ax_y, scale = sc_y),
                 y2 = jaspGraphsNg::vl_field("hi")
               )
           }
+          mp_layers[[length(mp_layers) + 1L]] <- jaspGraphsNg::vl_chart(pts_df) |>
+            jaspGraphsNg::vl_mark_circle(stroke = "#0f172a", strokeWidth = 0.6, clip = TRUE) |>
+            jaspGraphsNg::vl_params(jaspGraphsNg::vl_select_points()) |>
+            jaspGraphsNg::vl_encode(
+              x = jaspGraphsNg::vl_q("x", axis = ax_x, scale = sc_x),
+              y = jaspGraphsNg::vl_q("y", axis = ax_y, scale = sc_y),
+              opacity = jaspGraphsNg::vl_cond("jasp_select", 0.9, 0.25),
+              size = jaspGraphsNg::vl_cond("jasp_select", 65, 36),
+              tooltip = list(
+                jaspGraphsNg::vl_tooltip("_row_id", title = "Row", type = "quantitative"),
+                jaspGraphsNg::vl_tooltip("x", title = pv_disp, type = "quantitative"),
+                jaspGraphsNg::vl_tooltip("y", title = dep_disp, type = "quantitative")
+              )
+            )
           mp_layers[[length(mp_layers) + 1L]] <- jaspGraphsNg::vl_chart(pred_df) |>
-            jaspGraphsNg::vl_mark_line(strokeWidth = 2, clip = TRUE) |>
+            jaspGraphsNg::vl_mark_line(strokeWidth = 2.0, clip = TRUE) |>
             jaspGraphsNg::vl_encode(
               x = jaspGraphsNg::vl_q("x", axis = ax_x, scale = sc_x),
               y = jaspGraphsNg::vl_q("fit", axis = ax_y, scale = sc_y),
@@ -1037,9 +1045,21 @@ RegressionLinear <- jaspNg::jasp_analysis(
                 jaspGraphsNg::vl_tooltip("fit", title = dep_disp, type = "quantitative")
               )
             )
+          if (isTRUE(opts$marginal_plot_prediction_interval) && is.finite(sigma2_m)) {
+            se_pred <- sqrt(pmax(sigma2_m + se_v^2, 0.0))
+            for (sgn in c(-1.0, 1.0)) {
+              pi_df <- data.frame(x = gx, y = fit_v + sgn * t_pi_m * se_pred)
+              mp_layers[[length(mp_layers) + 1L]] <- jaspGraphsNg::vl_chart(pi_df) |>
+                jaspGraphsNg::vl_mark_line(strokeDash = c(4, 4), strokeWidth = 1.4, opacity = 0.75, clip = TRUE) |>
+                jaspGraphsNg::vl_encode(
+                  x = jaspGraphsNg::vl_q("x", axis = ax_x, scale = sc_x),
+                  y = jaspGraphsNg::vl_q("y", axis = ax_y, scale = sc_y)
+                )
+            }
+          }
           p <- do.call(jaspGraphsNg::vl_layer, mp_layers) |>
-            jaspGraphsNg::vl_properties(width = 440L, height = 320L)
-          report$plot(paste0("marginalPlot_", j), paste0("Marginal Plot: ", pv_disp), p, width = 440L, height = 320L)
+            jaspGraphsNg::vl_properties(width = 460L, height = 320L)
+          report$plot(paste0("marginalPlot_", j), paste0("Marginal Plot: ", pv_disp), p, width = 460L, height = 320L)
         }
       }
     }
@@ -1062,116 +1082,33 @@ RegressionLinear <- jaspNg::jasp_analysis(
     }
     if (!is.factor(df[[h_axis]])) {
       # Path 1 (Classic regressionlinear.R:2912-2940): numeric horizontal axis renders
-      # scatter + per-group OLS linear regression lines instead of binning x.
+      # canonical jg_scatter with per-group OLS linear regression + CI band.
       xv <- as.numeric(df[[h_axis]])
       yv <- as.numeric(df[[dep]])
       has_grp <- !is.null(sep_l) && sep_l %in% names(df) && !identical(sep_l, h_axis)
-      gv <- if (has_grp) bin_var(df[[sep_l]]) else factor(rep("All", length(xv)))
-      ok_p <- is.finite(xv) & is.finite(yv) & !is.na(gv)
+      gv <- if (has_grp) bin_var(df[[sep_l]]) else NULL
+      ok_p <- if (has_grp) is.finite(xv) & is.finite(yv) & !is.na(gv) else is.finite(xv) & is.finite(yv)
       if (sum(ok_p) >= 2L) {
         h_disp <- .col_disp(data, h_axis)
-        g_disp <- if (has_grp) .col_disp(data, sep_l) else NULL
-        g_lvls <- levels(droplevels(gv[ok_p]))
-        pts_d <- data.frame(
-          x = xv[ok_p], y = yv[ok_p], grp = as.character(gv[ok_p]),
-          `_row_id` = as.integer(rids[ok_p]), check.names = FALSE, stringsAsFactors = FALSE
+        g_disp <- if (has_grp) .col_disp(data, sep_l) else "Group"
+        g_lvls <- if (has_grp) levels(droplevels(gv[ok_p])) else NULL
+        plt_d <- jaspGraphsNg::jg_scatter(
+          x = xv[ok_p],
+          y = yv[ok_p],
+          row_ids = as.integer(rids[ok_p]),
+          groups = if (has_grp) as.character(gv[ok_p]) else NULL,
+          group_order = g_lvls,
+          x_label = h_disp,
+          y_label = dep_disp,
+          group_label = g_disp,
+          regression = TRUE,
+          regression_type = "linear",
+          regression_ci = isTRUE(opts$descriptive_plot_error_bar),
+          ci_level = opts$descriptive_plot_ci_level,
+          width = 460L,
+          height = 340L
         )
-        line_rows <- list()
-        for (gl in g_lvls) {
-          sub_d <- pts_d[pts_d$grp == gl, , drop = FALSE]
-          if (nrow(sub_d) >= 2L && length(unique(sub_d$x)) >= 2L) {
-            fm_g <- tryCatch(stats::lm(y ~ x, data = sub_d), error = function(e) NULL)
-            if (!is.null(fm_g)) {
-              gxg <- seq(min(sub_d$x), max(sub_d$x), length.out = 50L)
-              prg <- tryCatch(stats::predict(fm_g, newdata = data.frame(x = gxg), interval = "confidence",
-                                             level = opts$descriptive_plot_ci_level),
-                              error = function(e) NULL)
-              if (!is.null(prg)) {
-                line_rows[[length(line_rows) + 1L]] <- data.frame(
-                  x = gxg, fit = as.numeric(prg[, "fit"]),
-                  lo = as.numeric(prg[, "lwr"]), hi = as.numeric(prg[, "upr"]),
-                  grp = rep(gl, length(gxg)), stringsAsFactors = FALSE
-                )
-              }
-            }
-          }
-        }
-        ax_x <- jaspGraphsNg::vl_axis(title = h_disp)
-        ax_y <- jaspGraphsNg::vl_axis(title = dep_disp)
-        sc_x <- jaspGraphsNg::vl_scale(zero = FALSE)
-        sc_y <- jaspGraphsNg::vl_scale(zero = FALSE)
-        d_layers <- list()
-        if (has_grp) {
-          col_enc <- jaspGraphsNg::vl_n("grp", title = g_disp, sort = g_lvls)
-          d_layers[[1L]] <- jaspGraphsNg::vl_chart(pts_d) |>
-            jaspGraphsNg::vl_mark_point(filled = TRUE, size = 34, opacity = 0.65) |>
-            jaspGraphsNg::vl_params(jaspGraphsNg::vl_select_points()) |>
-            jaspGraphsNg::vl_encode(
-              x = jaspGraphsNg::vl_q("x", axis = ax_x, scale = sc_x),
-              y = jaspGraphsNg::vl_q("y", axis = ax_y, scale = sc_y),
-              color = col_enc,
-              tooltip = list(
-                jaspGraphsNg::vl_tooltip("_row_id", title = "Row", type = "quantitative"),
-                jaspGraphsNg::vl_tooltip("grp", title = g_disp, type = "nominal"),
-                jaspGraphsNg::vl_tooltip("x", title = h_disp, type = "quantitative"),
-                jaspGraphsNg::vl_tooltip("y", title = dep_disp, type = "quantitative")
-              )
-            )
-          if (length(line_rows) > 0L) {
-            l_df <- do.call(rbind, line_rows)
-            if (isTRUE(opts$descriptive_plot_error_bar)) {
-              d_layers[[length(d_layers) + 1L]] <- jaspGraphsNg::vl_chart(l_df) |>
-                jaspGraphsNg::vl_mark_area(opacity = 0.18, clip = TRUE) |>
-                jaspGraphsNg::vl_encode(
-                  x = jaspGraphsNg::vl_q("x", axis = ax_x, scale = sc_x),
-                  y = jaspGraphsNg::vl_q("lo", axis = ax_y, scale = sc_y),
-                  y2 = jaspGraphsNg::vl_field("hi"),
-                  color = col_enc
-                )
-            }
-            d_layers[[length(d_layers) + 1L]] <- jaspGraphsNg::vl_chart(l_df) |>
-              jaspGraphsNg::vl_mark_line(strokeWidth = 2, clip = TRUE) |>
-              jaspGraphsNg::vl_encode(
-                x = jaspGraphsNg::vl_q("x", axis = ax_x, scale = sc_x),
-                y = jaspGraphsNg::vl_q("fit", axis = ax_y, scale = sc_y),
-                color = col_enc
-              )
-          }
-        } else {
-          d_layers[[1L]] <- jaspGraphsNg::vl_chart(pts_d) |>
-            jaspGraphsNg::vl_mark_point(filled = TRUE, size = 34, opacity = 0.65) |>
-            jaspGraphsNg::vl_params(jaspGraphsNg::vl_select_points()) |>
-            jaspGraphsNg::vl_encode(
-              x = jaspGraphsNg::vl_q("x", axis = ax_x, scale = sc_x),
-              y = jaspGraphsNg::vl_q("y", axis = ax_y, scale = sc_y),
-              tooltip = list(
-                jaspGraphsNg::vl_tooltip("_row_id", title = "Row", type = "quantitative"),
-                jaspGraphsNg::vl_tooltip("x", title = h_disp, type = "quantitative"),
-                jaspGraphsNg::vl_tooltip("y", title = dep_disp, type = "quantitative")
-              )
-            )
-          if (length(line_rows) > 0L) {
-            l_df <- do.call(rbind, line_rows)
-            if (isTRUE(opts$descriptive_plot_error_bar)) {
-              d_layers[[length(d_layers) + 1L]] <- jaspGraphsNg::vl_chart(l_df) |>
-                jaspGraphsNg::vl_mark_area(opacity = 0.18, clip = TRUE) |>
-                jaspGraphsNg::vl_encode(
-                  x = jaspGraphsNg::vl_q("x", axis = ax_x, scale = sc_x),
-                  y = jaspGraphsNg::vl_q("lo", axis = ax_y, scale = sc_y),
-                  y2 = jaspGraphsNg::vl_field("hi")
-                )
-            }
-            d_layers[[length(d_layers) + 1L]] <- jaspGraphsNg::vl_chart(l_df) |>
-              jaspGraphsNg::vl_mark_line(strokeWidth = 2, clip = TRUE) |>
-              jaspGraphsNg::vl_encode(
-                x = jaspGraphsNg::vl_q("x", axis = ax_x, scale = sc_x),
-                y = jaspGraphsNg::vl_q("fit", axis = ax_y, scale = sc_y)
-              )
-          }
-        }
-        plt_d <- do.call(jaspGraphsNg::vl_layer, d_layers) |>
-          jaspGraphsNg::vl_properties(width = 460L, height = 320L)
-        report$plot("descriptivePlot", "Descriptive Plot", plt_d, width = 460L, height = 320L)
+        report$plot("descriptivePlot", paste0(h_disp, " - ", dep_disp), plt_d, width = 460L, height = 340L)
       }
     } else {
       grp_df <- data.frame(y = df[[dep]], x = bin_var(df[[h_axis]]), stringsAsFactors = FALSE)
@@ -1186,10 +1123,13 @@ RegressionLinear <- jaspNg::jasp_analysis(
         sm$estimate <- sm$mean
         sm$lo <- sm$mean - ifelse(isTRUE(opts$descriptive_plot_error_bar), err_w, 0)
         sm$hi <- sm$mean + ifelse(isTRUE(opts$descriptive_plot_error_bar), err_w, 0)
+        ci_lbl_d <- if (isTRUE(opts$descriptive_plot_error_bar)) sprintf("%g%% CI", round(opts$descriptive_plot_ci_level * 100)) else ""
         plt_d <- .plot_multi_interval(
           sm, x_col = "x", grp_col = if ("grp" %in% names(sm)) "grp" else NULL,
           x_label = .col_disp(data, h_axis), y_label = dep_disp,
-          grp_label = if (!is.null(sep_l)) .col_disp(data, sep_l) else NULL
+          grp_label = if (!is.null(sep_l)) .col_disp(data, sep_l) else NULL,
+          interval_label = ci_lbl_d,
+          width = 460L, height = 320L
         )
         if (!is.null(plt_d)) report$plot("descriptivePlot", "Descriptive Plot", plt_d, width = 460L, height = 320L)
       }
