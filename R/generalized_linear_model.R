@@ -93,20 +93,44 @@ GeneralizedLinearModelOptions <- jaspNg::jasp_options(
   fam
 }
 
+.strip_vglm_env <- function(fit) {
+  if (methods::is(fit, "vglm")) {
+    if (is.list(fit@terms)) {
+      for (nm in names(fit@terms)) {
+        if (!is.null(attr(fit@terms[[nm]], ".Environment"))) {
+          attr(fit@terms[[nm]], ".Environment") <- baseenv()
+        }
+      }
+    }
+    if (!is.null(attr(fit@terms, ".Environment"))) {
+      attr(fit@terms, ".Environment") <- baseenv()
+    }
+    if (!is.null(fit@model)) {
+      mt <- attr(fit@model, "terms")
+      if (!is.null(mt)) {
+        attr(mt, ".Environment") <- baseenv()
+        attr(fit@model, "terms") <- mt
+      }
+    }
+    if (is.list(fit@misc) && inherits(fit@misc$formula, "formula")) {
+      environment(fit@misc$formula) <- baseenv()
+    }
+  }
+  fit
+}
+
 # Cached GLM / VGAM / Firth fitting step.
 .glm_fit_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(
-    safe_df, dep_orig, w_s, off_s, terms_list, nuisance_flags,
-    o2s, family_name, link_name, other_model, intercept) {
+    safe_df, dep_s, w_s, f_null_str, f_full_str,
+    family_name, link_name, other_model) {
   w_vec <- if (!is.null(w_s)) as.numeric(safe_df[[w_s]]) else NULL
-  off_orig <- if (!is.null(off_s)) names(o2s)[o2s == off_s] else NULL
-  null_terms <- terms_list[nuisance_flags]
 
   fit_env <- new.env(parent = asNamespace("stats"))
   fit_env$safe_df <- safe_df
   fit_env$.w <- w_vec
 
-  f_null <- .build_safe_formula(dep_orig, null_terms, o2s, intercept = intercept, offset_orig = off_orig, env = fit_env)
-  f_full <- .build_safe_formula(dep_orig, terms_list, o2s, intercept = intercept, offset_orig = off_orig, env = fit_env)
+  f_null <- stats::as.formula(f_null_str, env = fit_env)
+  f_full <- stats::as.formula(f_full_str, env = fit_env)
 
   if (family_name != "other") {
     fam <- .glm_make_family(family_name, link_name)
@@ -172,7 +196,7 @@ GeneralizedLinearModelOptions <- jaspNg::jasp_options(
       covratio = tryCatch(as.numeric(stats::covratio(m_full)), error = function(e) rep(NA_real_, n_obs)),
       dffits = tryCatch(as.numeric(stats::dffits(m_full)), error = function(e) rep(NA_real_, n_obs)),
       dfbetas = tryCatch(as.matrix(stats::dfbetas(m_full)), error = function(e) NULL),
-      fit_obj = m_full
+      fit_obj = jaspNg::jasp_strip_model_env(m_full)
     ))
   }
 
@@ -225,12 +249,11 @@ GeneralizedLinearModelOptions <- jaspNg::jasp_options(
       hat = rep(NA_real_, n_obs),
       covratio = rep(NA_real_, n_obs),
       dffits = rep(NA_real_, n_obs),
-      fit_obj = m_full
+      fit_obj = .strip_vglm_env(m_full)
     ))
   }
 
   # Firth's Penalized Logistic Regression
-  dep_s <- o2s[[dep_orig]]
   safe_df[[dep_s]] <- as.integer(factor(safe_df[[dep_s]])) - 1L
   m_null <- logistf::logistf(f_null, data = safe_df, pl = TRUE)
   m_full <- logistf::logistf(f_full, data = safe_df, pl = TRUE)
@@ -279,7 +302,7 @@ GeneralizedLinearModelOptions <- jaspNg::jasp_options(
     covratio = rep(NA_real_, n_obs),
     dffits = rep(NA_real_, n_obs),
     ci_direct = cbind(m_full$ci.lower, m_full$ci.upper),
-    fit_obj = m_full
+    fit_obj = jaspNg::jasp_strip_model_env(m_full)
   )
 }
 
@@ -306,12 +329,9 @@ GeneralizedLinearModelOptions <- jaspNg::jasp_options(
   cbind(est - z * se, est + z * se)
 }
 
-# Cached Estimated Marginal Means & Contrasts via emmeans (D11 safe).
+# Cached emmeans grid step (decoupled from CI width, comparison null, p-adjustment, and labels).
 .glm_emm_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(
-    fit_res, safe_df, emm_orig, o2s, s2d, sd_mult, ci_width, on_response,
-    do_comp, comp_null, p_adj) {
-  if (fit_res$kind != "glm") return(NULL)
-  emm_s <- unname(o2s[emm_orig])
+    fit_obj, safe_df, emm_s, sd_mult, on_response) {
   at_list <- list()
   for (s in emm_s) {
     if (is.numeric(safe_df[[s]])) {
@@ -320,53 +340,31 @@ GeneralizedLinearModelOptions <- jaspNg::jasp_options(
       at_list[[s]] <- if (sd_mult > 0 && is.finite(sdv)) c(m - sd_mult * sdv, m, m + sd_mult * sdv) else m
     }
   }
-  spec_f <- stats::as.formula(paste("~", paste(emm_s, collapse = " * ")))
-  em <- tryCatch(
+  spec_f <- stats::as.formula(paste("~", paste(emm_s, collapse = " * ")), env = baseenv())
+  tryCatch(
     emmeans::emmeans(
-      fit_res$fit_obj,
+      fit_obj,
       specs = spec_f,
       data = safe_df,
       at = at_list,
-      type = if (isTRUE(on_response)) "response" else "link",
-      options = list(level = ci_width)
+      type = if (isTRUE(on_response)) "response" else "link"
     ),
     error = function(e) NULL
   )
-  if (is.null(em)) return(NULL)
+}
 
-  sm <- as.data.frame(summary(em, level = ci_width))
-  # Locate estimate / SE / lower / upper columns uniformly across GLM families
-  est_col <- intersect(c("emmean", "prob", "rate", "response", "mu"), names(sm))[1L]
-  lo_col <- intersect(c("lower.CL", "asymp.LCL"), names(sm))[1L]
-  hi_col <- intersect(c("upper.CL", "asymp.UCL"), names(sm))[1L]
-  # Optional comparison against null value on link/response scale (infer = c(TRUE, TRUE) emits stat & p.value)
-  comp_res <- if (isTRUE(do_comp)) {
-    as.data.frame(summary(em, null = comp_null, adjust = p_adj, infer = c(TRUE, TRUE)))
-  } else NULL
-  stat_col <- if (!is.null(comp_res)) {
-    intersect(c("t.ratio", "z.ratio"), names(comp_res))[1L]
+# Stochastic quantile residuals helper + always-cached seeded wrapper.
+.glm_qresid_impl <- function(fit_obj, seed_val = NULL) {
+  run <- function() tryCatch(statmod::qresid(fit_obj), error = function(e) NULL)
+  if (!is.null(seed_val)) {
+    jaspNg::jasp_with_seed(as.integer(seed_val), run())
   } else {
-    intersect(c("t.ratio", "z.ratio"), names(sm))[1L]
+    run()
   }
+}
 
-  # Pairwise contrasts extracting factor columns cleanly from @grid (NEVER splitting strings)
-  pw <- tryCatch(emmeans::contrast(em, method = "pairwise", adjust = p_adj), error = function(e) NULL)
-  pw_df <- NULL
-  if (!is.null(pw)) {
-    pw_sm <- as.data.frame(summary(pw))
-    pw_df <- list(summary = pw_sm, grid = pw@grid)
-  }
-
-  list(
-    sm = sm,
-    emm_s = emm_s,
-    est_col = est_col,
-    lo_col = lo_col,
-    hi_col = hi_col,
-    comp_res = comp_res,
-    stat_col = stat_col,
-    pw = pw_df
-  )
+.glm_qresid_step <- jaspNg::jasp_step(cache = "always") %jasp% function(fit_obj, seed_val) {
+  .glm_qresid_impl(fit_obj, seed_val)
 }
 
 GeneralizedLinearModel <- jaspNg::jasp_analysis(
@@ -436,21 +434,27 @@ GeneralizedLinearModel <- jaspNg::jasp_analysis(
   }
 
   amap <- .make_alias_map(df, used_vars, data)
+  dep_s <- amap$o2s[[dep]]
   w_s <- if (!is.null(w_col)) amap$o2s[[w_col]] else NULL
-  off_s <- if (!is.null(off_col)) amap$o2s[[off_col]] else NULL
+  off_orig <- if (!is.null(off_col)) off_col else NULL
+  f_null_str <- paste(deparse(.build_safe_formula(
+    dep, parsed$terms[parsed$nuisance], amap$o2s,
+    intercept = isTRUE(opts$intercept_term), offset_orig = off_orig, env = baseenv()
+  )), collapse = " ")
+  f_full_str <- paste(deparse(.build_safe_formula(
+    dep, parsed$terms, amap$o2s,
+    intercept = isTRUE(opts$intercept_term), offset_orig = off_orig, env = baseenv()
+  )), collapse = " ")
 
   fit_res <- .glm_fit_step(
     safe_df = amap$safe_df,
-    dep_orig = dep,
+    dep_s = dep_s,
     w_s = w_s,
-    off_s = off_s,
-    terms_list = parsed$terms,
-    nuisance_flags = parsed$nuisance,
-    o2s = amap$o2s,
+    f_null_str = f_null_str,
+    f_full_str = f_full_str,
     family_name = opts$family,
     link_name = opts$link,
-    other_model = opts$other_glm_model,
-    intercept = isTRUE(opts$intercept_term)
+    other_model = if (identical(opts$family, "other")) opts$other_glm_model else NULL
   )
 
   dep_disp <- .col_disp(data, dep)
@@ -550,14 +554,40 @@ GeneralizedLinearModel <- jaspNg::jasp_analysis(
   # 5. Estimated Marginal Means & Contrasts
   emm_vars <- intersect(unique(opts$marginal_means_vars[nzchar(opts$marginal_means_vars)]), used_vars)
   if (length(emm_vars) > 0L && fit_res$kind == "glm") {
-    em_res <- .glm_emm_step(
-      fit_res = fit_res, safe_df = amap$safe_df, emm_orig = emm_vars,
-      o2s = amap$o2s, s2d = amap$s2d, sd_mult = opts$marginal_means_sd,
-      ci_width = opts$marginal_means_ci_width, on_response = isTRUE(opts$marginal_means_response),
-      do_comp = isTRUE(opts$marginal_means_comparison), comp_null = opts$marginal_means_comparison_with,
-      p_adj = opts$marginal_means_p_adjustment
+    emm_s <- unname(amap$o2s[emm_vars])
+    has_num_emm <- any(vapply(emm_s, function(s) is.numeric(amap$safe_df[[s]]), logical(1L)))
+    em_obj <- .glm_emm_step(
+      fit_obj = fit_res$fit_obj,
+      safe_df = amap$safe_df,
+      emm_s = emm_s,
+      sd_mult = if (has_num_emm) opts$marginal_means_sd else NULL,
+      on_response = isTRUE(opts$marginal_means_response)
     )
-    if (!is.null(em_res)) {
+    if (!is.null(em_obj)) {
+      sm <- as.data.frame(summary(em_obj, level = opts$marginal_means_ci_width))
+      est_col <- intersect(c("emmean", "prob", "rate", "response", "mu"), names(sm))[1L]
+      lo_col <- intersect(c("lower.CL", "asymp.LCL"), names(sm))[1L]
+      hi_col <- intersect(c("upper.CL", "asymp.UCL"), names(sm))[1L]
+      comp_res <- if (isTRUE(opts$marginal_means_comparison)) {
+        as.data.frame(summary(em_obj, null = opts$marginal_means_comparison_with,
+                              adjust = opts$marginal_means_p_adjustment, infer = c(TRUE, TRUE)))
+      } else NULL
+      stat_col <- if (!is.null(comp_res)) {
+        intersect(c("t.ratio", "z.ratio"), names(comp_res))[1L]
+      } else {
+        intersect(c("t.ratio", "z.ratio"), names(sm))[1L]
+      }
+      pw_df <- NULL
+      if (isTRUE(opts$marginal_means_contrast)) {
+        pw <- tryCatch(emmeans::contrast(em_obj, method = "pairwise", adjust = opts$marginal_means_p_adjustment), error = function(e) NULL)
+        if (!is.null(pw)) {
+          pw_df <- list(summary = as.data.frame(summary(pw)), grid = pw@grid)
+        }
+      }
+      em_res <- list(
+        sm = sm, emm_s = emm_s, est_col = est_col, lo_col = lo_col, hi_col = hi_col,
+        comp_res = comp_res, stat_col = stat_col, pw = pw_df
+      )
       sm <- em_res$sm
       emm_cols <- lapply(seq_along(em_res$emm_s), function(j) {
         s <- em_res$emm_s[j]
@@ -626,8 +656,12 @@ GeneralizedLinearModel <- jaspNg::jasp_analysis(
     isTRUE(opts$quantile_residual_qq_plot)
   )
   qres <- if (need_qresid && fit_res$kind == "glm") {
-    seed_val <- if (isTRUE(opts$set_seed)) opts$seed else 1L
-    jaspNg::jasp_with_seed(seed_val, tryCatch(statmod::qresid(fit_res$fit_obj), error = function(e) fit_res$residuals_dev))
+    raw_qr <- if (isTRUE(opts$set_seed)) {
+      .glm_qresid_step(fit_res$fit_obj, as.integer(opts$seed))
+    } else {
+      .glm_qresid_impl(fit_res$fit_obj, seed_val = NULL)
+    }
+    if (is.null(raw_qr)) fit_res$residuals_dev else raw_qr
   } else NULL
   qres_std <- if (!is.null(qres) && fit_res$kind == "glm") {
     qres / sqrt(pmax(1.0 - fit_res$hat, 1e-12))

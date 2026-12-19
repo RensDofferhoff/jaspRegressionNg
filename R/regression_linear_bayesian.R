@@ -47,23 +47,17 @@ RegressionLinearBayesianOptions <- jaspNg::jasp_options(
   seed = jaspNg::opt_int(default = 1L)
 )
 
-.bas_lm_fit_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(
-    safe_df, raw_df, dep_orig, w_s, terms_list, nuisance_flags,
-    o2s, prior_coef, g_alpha, jzs_r, m_prior, opts_mp,
-    sampling_method, n_models, n_samples, seed_val) {
+.bas_lm_fit_impl <- function(
+    safe_df, w_s, f_full_str, f_inc_str, nuis_safe, n_preds,
+    prior_coef, g_alpha, jzs_r, m_prior, opts_mp,
+    sampling_method, n_models, n_samples, seed_val = NULL) {
   w_vec <- if (!is.null(w_s)) as.numeric(safe_df[[w_s]]) else NULL
   fit_env <- new.env(parent = asNamespace("stats"))
   fit_env$safe_df <- safe_df
   fit_env$.w <- w_vec
 
-  f_full <- .build_safe_formula(dep_orig, terms_list, o2s, intercept = TRUE, env = fit_env)
-  nuis_terms <- terms_list[nuisance_flags]
-  f_inc <- if (length(nuis_terms) > 0L) {
-    rhs <- vapply(nuis_terms, .term_to_safe, character(1L), o2s = o2s)
-    stats::as.formula(paste("~", paste(rhs, collapse = " + ")), env = fit_env)
-  } else {
-    stats::as.formula("~ 1", env = fit_env)
-  }
+  f_full <- stats::as.formula(f_full_str, env = fit_env)
+  f_inc <- stats::as.formula(f_inc_str, env = fit_env)
 
   prior_str <- switch(
     prior_coef,
@@ -79,7 +73,6 @@ RegressionLinearBayesianOptions <- jaspNg::jasp_options(
     NULL
   }
 
-  n_preds <- sum(!nuisance_flags)
   mp <- .bas_model_prior(m_prior, n_preds, opts_mp)
   meth_str <- if (sampling_method == "mcmc") "MCMC" else "BAS"
 
@@ -94,10 +87,16 @@ RegressionLinearBayesianOptions <- jaspNg::jasp_options(
     include.always = f_inc
   )
   if (!is.null(w_vec)) bas_args$weights <- w_vec
-  if (meth_str == "BAS" && n_models > 0L) bas_args$n.models <- as.integer(n_models)
-  if (meth_str == "MCMC" && n_samples > 0L) bas_args$MCMC.iterations <- as.integer(n_samples)
+  if (meth_str == "BAS" && !is.null(n_models) && n_models > 0L) bas_args$n.models <- as.integer(n_models)
+  if (meth_str == "MCMC" && !is.null(n_samples) && n_samples > 0L) bas_args$MCMC.iterations <- as.integer(n_samples)
 
-  bas_obj <- jaspNg::jasp_with_seed(seed_val, do.call(BAS::bas.lm, bas_args))
+  bas_obj <- if (!is.null(seed_val)) {
+    jaspNg::jasp_with_seed(as.integer(seed_val), do.call(BAS::bas.lm, bas_args))
+  } else if (identical(meth_str, "BAS")) {
+    jaspNg::jasp_with_seed(1L, do.call(BAS::bas.lm, bas_args))
+  } else {
+    do.call(BAS::bas.lm, bas_args)
+  }
   which_mat <- .bas_which_matrix(bas_obj)
   pr_p <- as.numeric(bas_obj$priorprobs)
   if (sum(pr_p) > 1 + 1e-6 || any(pr_p > 1) || abs(sum(pr_p) - 1) > 1e-9) pr_p <- pr_p / sum(pr_p)
@@ -126,13 +125,13 @@ RegressionLinearBayesianOptions <- jaspNg::jasp_options(
   probne0[1L] <- 1.0
   bas_obj$probne0 <- probne0
 
-  nuis_safe <- unlist(lapply(nuis_terms, .term_to_safe, o2s = o2s), use.names = FALSE)
   nuis_cols <- c(TRUE, bas_obj$namesx[-1L] %in% nuis_safe)
+  bas_obj <- .strip_bas_env(bas_obj)
 
   refit_spec <- list(
     is_logistic = FALSE,
-    formula_str = paste(deparse(f_full), collapse = " "),
-    inc_str = paste(deparse(f_inc), collapse = " "),
+    formula_str = f_full_str,
+    inc_str = f_inc_str,
     safe_df = safe_df,
     w_vec = w_vec,
     prior_str = prior_str,
@@ -149,8 +148,27 @@ RegressionLinearBayesianOptions <- jaspNg::jasp_options(
     post_probs = po_p,
     nuis_flags = nuis_cols,
     col_groups = seq_len(ncol(which_mat)),
-    refit_spec = refit_spec,
-    raw_df = raw_df
+    refit_spec = refit_spec
+  )
+}
+
+.bas_lm_fit_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(
+    safe_df, w_s, f_full_str, f_inc_str, nuis_safe, n_preds,
+    prior_coef, g_alpha, jzs_r, m_prior, opts_mp, n_models) {
+  .bas_lm_fit_impl(
+    safe_df, w_s, f_full_str, f_inc_str, nuis_safe, n_preds,
+    prior_coef, g_alpha, jzs_r, m_prior, opts_mp,
+    sampling_method = "bas", n_models = n_models, n_samples = NULL, seed_val = NULL
+  )
+}
+
+.bas_lm_mcmc_step <- jaspNg::jasp_step(cache = "always") %jasp% function(
+    safe_df, w_s, f_full_str, f_inc_str, nuis_safe, n_preds,
+    prior_coef, g_alpha, jzs_r, m_prior, opts_mp, n_samples, seed_val) {
+  .bas_lm_fit_impl(
+    safe_df, w_s, f_full_str, f_inc_str, nuis_safe, n_preds,
+    prior_coef, g_alpha, jzs_r, m_prior, opts_mp,
+    sampling_method = "mcmc", n_models = NULL, n_samples = n_samples, seed_val = seed_val
   )
 }
 
@@ -187,32 +205,45 @@ RegressionLinearBayesian <- jaspNg::jasp_analysis(
 
   amap <- .make_alias_map(df, used_vars, data)
   w_s <- if (!is.null(w_col)) amap$o2s[[w_col]] else NULL
-  seed_val <- if (isTRUE(opts$set_seed)) opts$seed else 1L
+  f_full_str <- paste(deparse(.build_safe_formula(dep, parsed$terms, amap$o2s, intercept = TRUE, env = baseenv())), collapse = " ")
+  nuis_terms <- parsed$terms[parsed$nuisance]
+  nuis_safe <- if (length(nuis_terms) > 0L) {
+    vapply(nuis_terms, .term_to_safe, character(1L), o2s = amap$o2s)
+  } else character(0)
+  f_inc_str <- if (length(nuis_safe) > 0L) paste("~", paste(nuis_safe, collapse = " + ")) else "~ 1"
+  n_preds <- sum(!parsed$nuisance)
 
-  bas_res <- .bas_lm_fit_step(
-    safe_df = amap$safe_df,
-    raw_df = df,
-    dep_orig = dep,
-    w_s = w_s,
-    terms_list = parsed$terms,
-    nuisance_flags = parsed$nuisance,
-    o2s = amap$o2s,
-    prior_coef = opts$prior_regression_coefficients,
-    g_alpha = opts$g_prior_alpha,
-    jzs_r = opts$jzs_r_scale,
-    m_prior = opts$model_prior,
-    opts_mp = list(
-      beta_binomial_param_a = opts$beta_binomial_param_a,
-      beta_binomial_param_b = opts$beta_binomial_param_b,
-      bernoulli_param = opts$bernoulli_param,
-      wilson_param_lambda = opts$wilson_param_lambda,
-      castillo_param_u = opts$castillo_param_u
-    ),
-    sampling_method = opts$sampling_method,
-    n_models = opts$number_of_models,
-    n_samples = opts$samples,
-    seed_val = seed_val
-  )
+  prior_coef <- opts$prior_regression_coefficients
+  g_alpha <- if (prior_coef %in% c("gPrior", "hyperG", "hyperGLaplace", "hyperGN")) opts$g_prior_alpha else NULL
+  jzs_r <- if (identical(prior_coef, "jzs")) opts$jzs_r_scale else NULL
+  opts_mp <- .normalize_bas_mp(opts$model_prior, opts)
+
+  bas_res <- if (identical(opts$sampling_method, "mcmc")) {
+    n_samp <- if (opts$samples > 0L) as.integer(opts$samples) else NULL
+    if (isTRUE(opts$set_seed)) {
+      .bas_lm_mcmc_step(
+        safe_df = amap$safe_df, w_s = w_s, f_full_str = f_full_str, f_inc_str = f_inc_str,
+        nuis_safe = nuis_safe, n_preds = n_preds, prior_coef = prior_coef,
+        g_alpha = g_alpha, jzs_r = jzs_r, m_prior = opts$model_prior, opts_mp = opts_mp,
+        n_samples = n_samp, seed_val = as.integer(opts$seed)
+      )
+    } else {
+      .bas_lm_fit_impl(
+        safe_df = amap$safe_df, w_s = w_s, f_full_str = f_full_str, f_inc_str = f_inc_str,
+        nuis_safe = nuis_safe, n_preds = n_preds, prior_coef = prior_coef,
+        g_alpha = g_alpha, jzs_r = jzs_r, m_prior = opts$model_prior, opts_mp = opts_mp,
+        sampling_method = "mcmc", n_models = NULL, n_samples = n_samp, seed_val = NULL
+      )
+    }
+  } else {
+    n_mod <- if (opts$number_of_models > 0L) as.integer(opts$number_of_models) else NULL
+    .bas_lm_fit_step(
+      safe_df = amap$safe_df, w_s = w_s, f_full_str = f_full_str, f_inc_str = f_inc_str,
+      nuis_safe = nuis_safe, n_preds = n_preds, prior_coef = prior_coef,
+      g_alpha = g_alpha, jzs_r = jzs_r, m_prior = opts$model_prior, opts_mp = opts_mp,
+      n_models = n_mod
+    )
+  }
 
   .bas_emit_report(
     report = report,
@@ -225,6 +256,7 @@ RegressionLinearBayesian <- jaspNg::jasp_analysis(
     y_obs = as.numeric(df[[dep]]),
     covs = covs,
     facs = character(0),
-    is_logistic = FALSE
+    is_logistic = FALSE,
+    raw_df = if (isTRUE(opts$descriptives)) df else NULL
   )
 }

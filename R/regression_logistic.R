@@ -65,13 +65,14 @@ RegressionLogisticOptions <- jaspNg::jasp_options(
 )
 
 .logit_fit_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(
-    safe_df, dep_orig, w_s, blocks, o2s, intercept, method) {
+    safe_df, dep_s, w_s, safe_blocks, intercept, method) {
   w_vec <- if (!is.null(w_s)) as.numeric(safe_df[[w_s]]) else NULL
+  id_o2s <- stats::setNames(names(safe_df), names(safe_df))
   fit_one <- function(tlist) {
     fit_env <- new.env(parent = asNamespace("stats"))
     fit_env$safe_df <- safe_df
     fit_env$.w <- w_vec
-    f <- .build_safe_formula(dep_orig, tlist, o2s, intercept = intercept, env = fit_env)
+    f <- .build_safe_formula(dep_s, tlist, id_o2s, intercept = intercept, env = fit_env)
     if (is.null(w_vec)) {
       stats::glm(f, data = safe_df, family = stats::binomial())
     } else {
@@ -79,19 +80,19 @@ RegressionLogisticOptions <- jaspNg::jasp_options(
     }
   }
 
-  if (method == "enter" || length(blocks) == 0L) {
-    models <- lapply(blocks, function(bl) {
+  if (method == "enter" || length(safe_blocks) == 0L) {
+    models <- lapply(safe_blocks, function(bl) {
       jaspNg::jasp_check_cancelled()
       list(terms = bl, fit = fit_one(bl))
     })
   } else {
-    nuis_terms <- if (length(blocks) >= 2L) blocks[[1L]] else list()
-    cand_terms <- blocks[[length(blocks)]]
+    nuis_terms <- if (length(safe_blocks) >= 2L) safe_blocks[[1L]] else list()
+    cand_terms <- safe_blocks[[length(safe_blocks)]]
     models <- .step_glm_models(
-      dep_orig = dep_orig,
+      dep_orig = dep_s,
       cand_terms = cand_terms,
       nuis_terms = nuis_terms,
-      o2s = o2s,
+      o2s = id_o2s,
       safe_df = safe_df,
       w_vec = w_vec,
       intercept = intercept,
@@ -159,37 +160,34 @@ RegressionLogisticOptions <- jaspNg::jasp_options(
   out
 }
 
-.logit_boot_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(
-    safe_df, dep_orig, blocks_terms, o2s, w_s, intercept, R_boot, ci_level) {
-  out <- vector("list", length(blocks_terms))
-  for (i in seq_along(blocks_terms)) {
+.logit_boot_block_step <- jaspNg::jasp_step(cache = "always") %jasp% function(
+    safe_df, formula_str, w_s, R_boot) {
+  f_env <- new.env(parent = asNamespace("stats"))
+  f <- stats::as.formula(formula_str, env = f_env)
+  bfn <- .make_fn(function(d, idx) {
     jaspNg::jasp_check_cancelled()
-    tlist <- blocks_terms[[i]]
-    f_env <- new.env(parent = asNamespace("stats"))
-    f <- .build_safe_formula(dep_orig, tlist, o2s, intercept = intercept, env = f_env)
-    bfn <- .make_fn(function(d, idx) {
-      jaspNg::jasp_check_cancelled()
-      dd <- d[idx, , drop = FALSE]
-      fit_b <- if (is.null(w_c)) {
-        stats::glm(form, data = dd, family = stats::binomial())
-      } else {
-        stats::glm(form, data = dd, family = stats::binomial(), weights = dd[[w_c]])
-      }
-      stats::coef(fit_b)
-    }, form = f, w_c = w_s)
-    b <- jaspNg::jasp_with_seed(1L, tryCatch(boot::boot(safe_df, bfn, R = R_boot), error = function(e) NULL))
-    if (is.null(b)) { out[[i]] <- NULL; next }
-    p <- length(b$t0)
-    b_se <- apply(b$t, 2L, stats::sd, na.rm = TRUE)
-    lo <- rep(NA_real_, p); hi <- rep(NA_real_, p)
-    for (k in seq_len(p)) {
-      ci_k <- tryCatch(boot::boot.ci(b, index = k, conf = ci_level, type = c("bca", "perc")), error = function(e) NULL)
-      if (!is.null(ci_k$bca)) { lo[k] <- ci_k$bca[4L]; hi[k] <- ci_k$bca[5L] }
-      else if (!is.null(ci_k$percent)) { lo[k] <- ci_k$percent[4L]; hi[k] <- ci_k$percent[5L] }
+    dd <- d[idx, , drop = FALSE]
+    fit_b <- if (is.null(w_c)) {
+      stats::glm(form, data = dd, family = stats::binomial())
+    } else {
+      stats::glm(form, data = dd, family = stats::binomial(), weights = dd[[w_c]])
     }
-    out[[i]] <- list(se = b_se, lo = lo, hi = hi)
+    stats::coef(fit_b)
+  }, form = f, w_c = w_s)
+  jaspNg::jasp_with_seed(1L, tryCatch(boot::boot(safe_df, bfn, R = as.integer(R_boot)), error = function(e) NULL))
+}
+
+.logit_boot_ci_summary <- function(b, ci_level) {
+  if (is.null(b)) return(NULL)
+  p <- length(b$t0)
+  b_se <- apply(b$t, 2L, stats::sd, na.rm = TRUE)
+  lo <- rep(NA_real_, p); hi <- rep(NA_real_, p)
+  for (k in seq_len(p)) {
+    ci_k <- tryCatch(boot::boot.ci(b, index = k, conf = ci_level, type = c("bca", "perc")), error = function(e) NULL)
+    if (!is.null(ci_k$bca)) { lo[k] <- ci_k$bca[4L]; hi[k] <- ci_k$bca[5L] }
+    else if (!is.null(ci_k$percent)) { lo[k] <- ci_k$percent[4L]; hi[k] <- ci_k$percent[5L] }
   }
-  out
+  list(se = b_se, lo = lo, hi = hi)
 }
 
 RegressionLogistic <- jaspNg::jasp_analysis(
@@ -239,17 +237,22 @@ RegressionLogistic <- jaspNg::jasp_analysis(
   }
 
   amap <- .make_alias_map(df, used_vars, data)
+  dep_s <- amap$o2s[[dep]]
   w_s <- if (!is.null(w_col)) amap$o2s[[w_col]] else NULL
+  safe_blocks <- lapply(blocks, function(bl) lapply(bl, function(t) unname(amap$o2s[t])))
 
   fitted_models <- .logit_fit_step(
     safe_df = amap$safe_df,
-    dep_orig = dep,
+    dep_s = dep_s,
     w_s = w_s,
-    blocks = blocks,
-    o2s = amap$o2s,
+    safe_blocks = safe_blocks,
     intercept = isTRUE(opts$intercept_term),
     method = opts$method
   )
+  for (i in seq_along(fitted_models)) {
+    fitted_models[[i]]$safe_terms <- fitted_models[[i]]$terms
+    fitted_models[[i]]$terms <- lapply(fitted_models[[i]]$safe_terms, function(t) unname(amap$s2o[t]))
+  }
 
   n_mod <- length(fitted_models)
   first_empty <- (length(fitted_models[[1L]]$terms) == 0L)
@@ -332,12 +335,20 @@ RegressionLogistic <- jaspNg::jasp_analysis(
   # 2. Coefficients Table
   if (isTRUE(opts$coefficient_estimate)) {
     boot_res <- if (isTRUE(opts$coefficient_bootstrap)) {
-      .logit_boot_step(
-        safe_df = amap$safe_df, dep_orig = dep,
-        blocks_terms = lapply(fitted_models, `[[`, "terms"),
-        o2s = amap$o2s, w_s = w_s, intercept = isTRUE(opts$intercept_term),
-        R_boot = opts$coefficient_bootstrap_samples, ci_level = opts$coefficient_ci_level
-      )
+      id_o2s <- stats::setNames(names(amap$safe_df), names(amap$safe_df))
+      lapply(fitted_models, function(mi) {
+        jaspNg::jasp_check_cancelled()
+        f_str <- paste(deparse(.build_safe_formula(
+          dep_s, mi$safe_terms, id_o2s, intercept = isTRUE(opts$intercept_term), env = baseenv()
+        )), collapse = " ")
+        b_obj <- .logit_boot_block_step(
+          safe_df = amap$safe_df,
+          formula_str = f_str,
+          w_s = w_s,
+          R_boot = as.integer(opts$coefficient_bootstrap_samples)
+        )
+        .logit_boot_ci_summary(b_obj, opts$coefficient_ci_level)
+      })
     } else NULL
 
     ci_pct <- round(opts$coefficient_ci_level * 100)

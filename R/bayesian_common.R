@@ -1,5 +1,29 @@
 # Shared Bayesian Regression helpers for RegressionLinearBayesian and RegressionLogisticBayesian
 
+.strip_bas_env <- function(bas_obj) {
+  bas_obj <- jaspNg::jasp_strip_model_env(bas_obj)
+  if (is.list(bas_obj)) {
+    if (!is.null(bas_obj$include.always) && inherits(bas_obj$include.always, "formula")) {
+      environment(bas_obj$include.always) <- baseenv()
+    }
+  }
+  bas_obj
+}
+
+.normalize_bas_mp <- function(m_prior, opts) {
+  switch(
+    m_prior,
+    betaBinomial = list(
+      beta_binomial_param_a = opts$beta_binomial_param_a,
+      beta_binomial_param_b = opts$beta_binomial_param_b
+    ),
+    bernoulli = list(bernoulli_param = opts$bernoulli_param),
+    wilson = list(wilson_param_lambda = opts$wilson_param_lambda),
+    castillo = list(castillo_param_u = opts$castillo_param_u),
+    NULL
+  )
+}
+
 .bas_model_prior <- function(model_prior, n_preds, opts) {
   n_p <- max(as.integer(n_preds), 1L)
   switch(
@@ -249,11 +273,10 @@
   }
 }
 
-# Cached posterior summary + credible interval computation step
-# (toggles ci_level, summary_type, effects_type without re-running BAS).
+# Posterior summary + credible interval computation (toggles ci_level, summary_type, effects_type without re-running BAS).
 # Avoids BAS:::coef.bas(..., estimator = "MPM") which crashes on bas.glm / dynamic formulas in BAS 2.1.0.
-.bas_summary_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(
-    bas_obj, which_mat, summary_type, ci_level, n_sim, seed_val, refit_spec = NULL) {
+.bas_summary_impl <- function(
+    bas_obj, which_mat, summary_type, ci_level, n_sim = NULL, seed_val = NULL, refit_spec = NULL) {
   coef_bma <- stats::coef(bas_obj, estimator = "BMA")
   # BAS:::coef.bas sorts conditionalmeans/conditionalsd/df by order(-bas_obj$postprobs)
   topm <- order(-as.numeric(bas_obj$postprobs))
@@ -313,8 +336,7 @@
   }
 
   # Averaged (BMA)
-  ci_mat <- jaspNg::jasp_with_seed(
-    seed_val,
+  run_ci <- function() {
     tryCatch(
       stats::confint(coef_bma, parm = seq_len(coef_bma$n.vars), level = ci_level, nsim = n_sim),
       error = function(e) {
@@ -324,7 +346,12 @@
               coef_bma$postmean)
       }
     )
-  )
+  }
+  ci_mat <- if (!is.null(seed_val)) {
+    jaspNg::jasp_with_seed(as.integer(seed_val), run_ci())
+  } else {
+    run_ci()
+  }
   list(
     means = as.numeric(coef_bma$postmean),
     sds = as.numeric(coef_bma$postsd),
@@ -333,9 +360,37 @@
   )
 }
 
+.bas_summary_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(
+    bas_obj, which_mat, summary_type, ci_level, refit_spec = NULL) {
+  .bas_summary_impl(bas_obj, which_mat, summary_type, ci_level, n_sim = NULL, seed_val = NULL, refit_spec = refit_spec)
+}
+
+.bas_summary_bma_step <- jaspNg::jasp_step(cache = "always") %jasp% function(
+    bas_obj, which_mat, ci_level, n_sim, seed_val) {
+  .bas_summary_impl(bas_obj, which_mat, "averaged", ci_level, n_sim = n_sim, seed_val = seed_val, refit_spec = NULL)
+}
+
+.bas_predict_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(bas_obj, is_logistic) {
+  pr <- if (is_logistic) {
+    stats::predict(bas_obj, estimator = "BMA", type = "response", se.fit = TRUE)
+  } else {
+    stats::predict(bas_obj, estimator = "BMA", se.fit = TRUE)
+  }
+  fits <- as.numeric(pr$fit)
+  res_sds <- if (!is.null(pr$se.bma.pred) && length(pr$se.bma.pred) == length(fits)) {
+    as.numeric(pr$se.bma.pred)
+  } else if (!is.null(pr$se.bma.fit) && length(pr$se.bma.fit) == length(fits)) {
+    as.numeric(pr$se.bma.fit)
+  } else {
+    rep(NA_real_, length(fits))
+  }
+  list(fitted = fits, res_sds = res_sds)
+}
+
 # Shared table & plot emission pipeline for Bayesian Linear and Logistic Regression.
 .bas_emit_report <- function(report, bas_res, opts, data, amap, dep, rids,
-                             y_obs, covs, facs = character(0), is_logistic = FALSE) {
+                             y_obs, covs, facs = character(0), is_logistic = FALSE,
+                             raw_df = NULL) {
   bas_obj <- bas_res$bas_obj
   which_mat <- bas_res$which_mat
   prior_probs <- bas_res$prior_probs
@@ -429,35 +484,61 @@
     jaspNg::jasp_col("R2", "R\u00b2", type = "number")
   ), rows = mc_rows)
 
-  # 2. Posterior Summaries of Coefficients Table
-  seed_val <- if (isTRUE(opts$set_seed)) opts$seed else 1L
-  sum_res <- .bas_summary_step(
-    bas_obj = bas_obj,
-    which_mat = which_mat,
-    summary_type = opts$summary_type,
-    ci_level = opts$posterior_summary_plot_ci_level,
-    n_sim = opts$numerical_accuracy,
-    seed_val = seed_val,
-    refit_spec = bas_res$refit_spec
-  )
+  # 2. Posterior Summaries of Coefficients Table (gated on consumers)
+  need_sum <- isTRUE(opts$posterior_summary_table) ||
+    isTRUE(opts$posterior_summary_plot) ||
+    (isTRUE(opts$marginal_posterior_plot) && length(coef_names) > 1L)
+  sum_res <- if (need_sum) {
+    if (identical(opts$summary_type, "averaged")) {
+      if (isTRUE(opts$set_seed)) {
+        .bas_summary_bma_step(
+          bas_obj = bas_obj,
+          which_mat = which_mat,
+          ci_level = opts$posterior_summary_plot_ci_level,
+          n_sim = as.integer(opts$numerical_accuracy),
+          seed_val = as.integer(opts$seed)
+        )
+      } else {
+        .bas_summary_impl(
+          bas_obj = bas_obj,
+          which_mat = which_mat,
+          summary_type = "averaged",
+          ci_level = opts$posterior_summary_plot_ci_level,
+          n_sim = as.integer(opts$numerical_accuracy),
+          seed_val = NULL,
+          refit_spec = NULL
+        )
+      }
+    } else {
+      .bas_summary_step(
+        bas_obj = bas_obj,
+        which_mat = which_mat,
+        summary_type = opts$summary_type,
+        ci_level = opts$posterior_summary_plot_ci_level,
+        refit_spec = if (identical(opts$summary_type, "median")) bas_res$refit_spec else NULL
+      )
+    }
+  } else NULL
 
-  if (opts$effects_type == "matchedModels") {
-    inc_res <- .matched_inclusion_bfs(post_probs, prior_probs, which_mat, coef_names,
-                                      col_groups = bas_res$col_groups)
-  } else {
-    # All models marginal prior/posterior inclusion probabilities
-    p_incl_prior <- as.numeric(crossprod(which_mat, prior_probs))
-    p_incl <- as.numeric(crossprod(which_mat, post_probs))
-    p_excl_prior <- 1 - p_incl_prior
-    p_excl <- 1 - p_incl
-    bf_incl <- ifelse(p_incl_prior >= 1 - 1e-12 | p_excl <= 1e-300, 1.0,
-                      (p_incl / pmax(p_excl, 1e-300)) / (p_incl_prior / pmax(p_excl_prior, 1e-300)))
-    bf_incl[1L] <- 1.0
-    p_incl_prior[1L] <- 1.0; p_excl_prior[1L] <- 0.0
-    p_incl[1L] <- 1.0; p_excl[1L] <- 0.0
-    inc_res <- list(p_incl_prior = p_incl_prior, p_excl_prior = p_excl_prior,
-                    p_incl = p_incl, p_excl = p_excl, bf_incl = bf_incl)
-  }
+  inc_res <- if (need_sum || isTRUE(opts$inclusion_probabilities_plot)) {
+    if (opts$effects_type == "matchedModels") {
+      .matched_inclusion_bfs(post_probs, prior_probs, which_mat, coef_names,
+                             col_groups = bas_res$col_groups)
+    } else {
+      # All models marginal prior/posterior inclusion probabilities
+      p_incl_prior <- as.numeric(crossprod(which_mat, prior_probs))
+      p_incl <- as.numeric(crossprod(which_mat, post_probs))
+      p_excl_prior <- 1 - p_incl_prior
+      p_excl <- 1 - p_incl
+      bf_incl <- ifelse(p_incl_prior >= 1 - 1e-12 | p_excl <= 1e-300, 1.0,
+                        (p_incl / pmax(p_excl, 1e-300)) / (p_incl_prior / pmax(p_excl_prior, 1e-300)))
+      bf_incl[1L] <- 1.0
+      p_incl_prior[1L] <- 1.0; p_excl_prior[1L] <- 0.0
+      p_incl[1L] <- 1.0; p_excl[1L] <- 0.0
+      list(p_incl_prior = p_incl_prior, p_excl_prior = p_excl_prior,
+           p_incl = p_incl, p_excl = p_excl, bf_incl = bf_incl)
+    }
+  } else NULL
 
   ci_pct <- round(opts$posterior_summary_plot_ci_level * 100)
   ci_over <- sprintf("%g%% Credible Interval", ci_pct)
@@ -491,12 +572,12 @@
   }
 
   # 3. Descriptives Tables
-  if (isTRUE(opts$descriptives)) {
+  if (isTRUE(opts$descriptives) && !is.null(raw_df)) {
     num_vars <- if (is_logistic) covs else c(dep, covs)
     num_vars <- unique(num_vars[nzchar(num_vars)])
     if (length(num_vars) > 0L) {
       d_rows <- lapply(num_vars, function(vc) {
-        vals <- bas_res$raw_df[[vc]]
+        vals <- raw_df[[vc]]
         vals <- vals[!is.na(vals)]
         list(v = .col_disp(data, vc), N = as.integer(length(vals)), mean = mean(vals), sd = stats::sd(vals))
       })
@@ -512,7 +593,7 @@
       fac_all <- fac_all[nzchar(fac_all)]
       fd_rows <- list()
       for (fc in fac_all) {
-        tab <- table(bas_res$raw_df[[fc]])
+        tab <- table(raw_df[[fc]])
         fdisp <- .col_disp(data, fc)
         for (k in seq_along(tab)) {
           fd_rows[[length(fd_rows) + 1L]] <- list(
@@ -538,21 +619,8 @@
     isTRUE(opts$residual_sds_saved_to_data)
   )
   pred_info <- if (need_res) {
-    pr <- if (is_logistic) {
-      stats::predict(bas_obj, estimator = "BMA", type = "response", se.fit = TRUE)
-    } else {
-      stats::predict(bas_obj, estimator = "BMA", se.fit = TRUE)
-    }
-    fits <- as.numeric(pr$fit)
-    resids <- as.numeric(y_obs - fits)
-    res_sds <- if (!is.null(pr$se.bma.pred) && length(pr$se.bma.pred) == length(fits)) {
-      as.numeric(pr$se.bma.pred)
-    } else if (!is.null(pr$se.bma.fit) && length(pr$se.bma.fit) == length(fits)) {
-      as.numeric(pr$se.bma.fit)
-    } else {
-      rep(NA_real_, length(fits))
-    }
-    list(fitted = fits, residuals = resids, res_sds = res_sds)
+    pr <- .bas_predict_step(bas_obj = bas_obj, is_logistic = is_logistic)
+    list(fitted = pr$fitted, residuals = as.numeric(y_obs - pr$fitted), res_sds = pr$res_sds)
   } else NULL
 
   # 5. Vega-Lite v6 Plots

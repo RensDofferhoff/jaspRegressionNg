@@ -39,148 +39,87 @@ CorrelationOptions <- jaspNg::jasp_options(
   na_action = jaspNg::opt_enum(c("pairwise", "listwise"), default = "pairwise")
 )
 
-# Compute one pair (i, j) correlation record across selected methods.
-.cor_pair_core <- function(x, y, Z = NULL, methods, alternative) {
-  alt_r <- switch(alternative, twoSided = "two.sided", greater = "greater", less = "less")
-  if (is.null(Z)) {
-    ok <- stats::complete.cases(x, y)
-    xv <- as.numeric(x[ok]); yv <- as.numeric(y[ok])
-  } else {
-    ok <- stats::complete.cases(x, y, Z)
-    xv <- as.numeric(x[ok]); yv <- as.numeric(y[ok]); Zv <- Z[ok, , drop = FALSE]
-  }
+# Compute one pair (i, j) correlation record for a single method (alternative-independent, no raw x/y stored).
+.cor_core_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(xv, yv, Zv, method) {
   n <- length(xv)
-  res <- list(n = as.integer(n), x = xv, y = yv, methods = list())
-  for (m in methods) {
-    jaspNg::jasp_check_cancelled()
-    r_val <- NA_real_; p_val <- NA_real_; cov_val <- NA_real_; fish_z <- NA_real_
-    if (n >= 3L && stats::sd(xv) > 0 && stats::sd(yv) > 0) {
-      if (is.null(Z)) {
-        ct <- tryCatch(stats::cor.test(xv, yv, alternative = alt_r, method = m), error = function(e) NULL)
-        if (!is.null(ct)) {
-          r_val <- unname(as.numeric(ct$estimate))
-          p_val <- unname(as.numeric(ct$p.value))
+  r_val <- NA_real_; cov_val <- NA_real_; fish_z <- NA_real_
+  p_map <- list(twoSided = NA_real_, greater = NA_real_, less = NA_real_)
+  if (n >= 3L && stats::sd(xv) > 0 && stats::sd(yv) > 0) {
+    if (is.null(Zv)) {
+      ct_two <- tryCatch(stats::cor.test(xv, yv, alternative = "two.sided", method = method), error = function(e) NULL)
+      if (!is.null(ct_two)) {
+        r_val <- unname(as.numeric(ct_two$estimate))
+        p_map$twoSided <- unname(as.numeric(ct_two$p.value))
+        ct_gt <- tryCatch(stats::cor.test(xv, yv, alternative = "greater", method = method), error = function(e) NULL)
+        ct_lt <- tryCatch(stats::cor.test(xv, yv, alternative = "less", method = method), error = function(e) NULL)
+        if (!is.null(ct_gt)) p_map$greater <- unname(as.numeric(ct_gt$p.value))
+        if (!is.null(ct_lt)) p_map$less <- unname(as.numeric(ct_lt$p.value))
+      }
+      if (identical(method, "pearson")) {
+        cov_val <- stats::cov(xv, yv)
+        fish_z <- if (is.finite(r_val) && abs(r_val) < 1) atanh(r_val) else NA_real_
+      }
+    } else {
+      # Condition on Z via ppcor::pcor.test (handles 1 or multiple conditioning columns)
+      pc <- tryCatch(ppcor::pcor.test(xv, yv, Zv, method = method), error = function(e) NULL)
+      if (!is.null(pc)) {
+        r_val <- as.numeric(pc$estimate)
+        p_map$twoSided <- as.numeric(pc$p.value)
+        df_p <- n - 2L - ncol(Zv)
+        t_stat <- as.numeric(pc$statistic)
+        if (is.finite(t_stat)) {
+          if (identical(method, "kendall")) {
+            p_map$greater <- stats::pnorm(t_stat, lower.tail = FALSE)
+            p_map$less <- stats::pnorm(t_stat, lower.tail = TRUE)
+          } else if (df_p > 0L) {
+            p_map$greater <- stats::pt(t_stat, df = df_p, lower.tail = FALSE)
+            p_map$less <- stats::pt(t_stat, df = df_p, lower.tail = TRUE)
+          }
         }
-        if (m == "pearson") {
+        if (identical(method, "pearson")) {
+          # Report marginal covariance matching Classic & Python NG
           cov_val <- stats::cov(xv, yv)
-          fish_z <- if (abs(r_val) < 1) atanh(r_val) else NA_real_
-        }
-      } else {
-        # Condition on Z via ppcor::pcor.test (handles 1 or multiple conditioning columns)
-        pc <- tryCatch(ppcor::pcor.test(xv, yv, Zv, method = m), error = function(e) NULL)
-        if (!is.null(pc)) {
-          r_val <- as.numeric(pc$estimate)
-          if (alternative == "twoSided") {
-            p_val <- as.numeric(pc$p.value)
-          } else {
-            # Kendall partial test statistic is an asymptotic normal Z; Pearson/Spearman use Student-t
-            df_p <- n - 2L - ncol(Zv)
-            t_stat <- as.numeric(pc$statistic)
-            if (is.finite(t_stat)) {
-              if (m == "kendall") {
-                p_val <- if (alternative == "greater") {
-                  stats::pnorm(t_stat, lower.tail = FALSE)
-                } else {
-                  stats::pnorm(t_stat, lower.tail = TRUE)
-                }
-              } else if (df_p > 0L) {
-                p_val <- if (alternative == "greater") {
-                  stats::pt(t_stat, df = df_p, lower.tail = FALSE)
-                } else {
-                  stats::pt(t_stat, df = df_p, lower.tail = TRUE)
-                }
-              }
-            }
-          }
-          if (m == "pearson") {
-            # Report marginal covariance matching Classic & Python NG
-            cov_val <- stats::cov(xv, yv)
-            fish_z <- if (abs(r_val) < 1) atanh(r_val) else NA_real_
-          }
+          fish_z <- if (is.finite(r_val) && abs(r_val) < 1) atanh(r_val) else NA_real_
         }
       }
     }
-    res$methods[[m]] <- list(
-      r = r_val,
-      p = p_val,
-      vsmpr = .vovk_sellke_mpr(p_val),
-      cov = cov_val,
-      effect_size = fish_z
-    )
   }
-  res
+  list(n = as.integer(n), r = r_val, p = p_map, cov = cov_val, effect_size = fish_z)
 }
 
-.cor_core_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(
-    df_mat, Z_mat, var_names, methods, alternative, na_action) {
-  p <- length(var_names)
-  if (na_action == "listwise") {
-    all_ok <- if (is.null(Z_mat)) {
-      stats::complete.cases(df_mat)
-    } else {
-      stats::complete.cases(df_mat, Z_mat)
-    }
-    df_mat <- df_mat[all_ok, , drop = FALSE]
-    if (!is.null(Z_mat)) Z_mat <- Z_mat[all_ok, , drop = FALSE]
+# Always-cached seeded bootstrap draws for a single (pair, method), decoupled from ci_level & alternative.
+.cor_boot_step <- jaspNg::jasp_step(cache = "always") %jasp% function(xv, yv, method, boot_samples) {
+  if (length(xv) < 4L) return(NULL)
+  bfn <- .make_fn(function(d, idx) {
+    jaspNg::jasp_check_cancelled()
+    stats::cor(d[idx, 1L], d[idx, 2L], method = meth)
+  }, meth = method)
+  dat_b <- cbind(xv, yv)
+  jaspNg::jasp_with_seed(1L, tryCatch(boot::boot(dat_b, bfn, R = as.integer(boot_samples)), error = function(e) NULL))
+}
+
+.cor_boot_ci <- function(b_res, ci_level) {
+  if (is.null(b_res)) return(c(lower = NA_real_, upper = NA_real_))
+  ci_b <- tryCatch(suppressWarnings(boot::boot.ci(b_res, conf = ci_level, type = c("bca", "perc"))), error = function(e) NULL)
+  if (!is.null(ci_b$bca)) {
+    c(lower = ci_b$bca[4L], upper = ci_b$bca[5L])
+  } else if (!is.null(ci_b$percent)) {
+    c(lower = ci_b$percent[4L], upper = ci_b$percent[5L])
+  } else {
+    c(lower = NA_real_, upper = NA_real_)
   }
-  pairs <- list()
-  if (p >= 2L) {
-    for (i in seq_len(p - 1L)) {
-      for (j in (i + 1L):p) {
-        key <- paste0(i, ":", j)
-        pairs[[key]] <- .cor_pair_core(
-          df_mat[[i]], df_mat[[j]], Z_mat,
-          methods = methods, alternative = alternative
-        )
-      }
-    }
-  }
-  # Trim raw vectors from cached result to save space only after returning? Keep for CI/bootstrap step.
-  pairs
 }
 
 .cor_ci_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(
-    core_pairs, has_partial, methods, ci_level, alternative,
-    bootstrap, boot_samples) {
-  out <- list()
-  for (key in names(core_pairs)) {
-    rec <- core_pairs[[key]]
-    out[[key]] <- list()
-    for (m in methods) {
-      jaspNg::jasp_check_cancelled()
-      mr <- rec$methods[[m]]
-      if (isTRUE(bootstrap) && rec$n >= 4L) {
-        bfn <- .make_fn(function(d, idx) {
-          jaspNg::jasp_check_cancelled()
-          stats::cor(d[idx, 1L], d[idx, 2L], method = meth)
-        }, meth = m)
-        dat_b <- cbind(rec$x, rec$y)
-        b_res <- tryCatch(boot::boot(dat_b, bfn, R = boot_samples), error = function(e) NULL)
-        ci_b <- if (!is.null(b_res)) {
-          tryCatch(suppressWarnings(boot::boot.ci(b_res, conf = ci_level, type = c("bca", "perc"))), error = function(e) NULL)
-        } else NULL
-        if (!is.null(ci_b$bca)) {
-          out[[key]][[m]] <- c(lower = ci_b$bca[4L], upper = ci_b$bca[5L])
-        } else if (!is.null(ci_b$percent)) {
-          out[[key]][[m]] <- c(lower = ci_b$percent[4L], upper = ci_b$percent[5L])
-        } else {
-          out[[key]][[m]] <- c(lower = NA_real_, upper = NA_real_)
-        }
-      } else if (!has_partial) {
-        out[[key]][[m]] <- .correlation_ci(
-          r = mr$r, n = rec$n, x = rec$x, y = rec$y,
-          method = m, ci_level = ci_level, alternative = alternative
-        )
-      } else {
-        out[[key]][[m]] <- c(lower = NA_real_, upper = NA_real_)
-      }
-    }
-  }
-  out
+    r, n, x, y, method, ci_level, alternative) {
+  .correlation_ci(
+    r = r, n = n, x = x, y = y,
+    method = method, ci_level = ci_level, alternative = alternative
+  )
 }
 
-# Székely-Rizzo Energy test for multivariate normality (pure R).
-.energy_normality_test <- function(mat, B = 150L) {
+# Székely-Rizzo Energy test for multivariate normality (cached & RNG-isolated).
+.energy_normality_test <- jaspNg::jasp_step(cache = "always") %jasp% function(mat, B = 150L) {
   mat <- as.matrix(mat)
   mat <- mat[stats::complete.cases(mat), , drop = FALSE]
   n <- nrow(mat); d <- ncol(mat)
@@ -197,14 +136,14 @@ CorrelationOptions <- jaspNg::jasp_options(
     t2 <- mean(as.matrix(stats::dist(rbind(Z, rz)))[seq_len(nrow(Z)), nrow(Z) + seq_len(nrow(Z))])
     n * (2 * t2 - t1)
   }
-  obs <- stat_fn(z)
-  reps <- jaspNg::jasp_with_seed(1L, {
-    vapply(seq_len(B), function(b) {
+  jaspNg::jasp_with_seed(1L, {
+    obs <- stat_fn(z)
+    reps <- vapply(seq_len(B), function(b) {
       jaspNg::jasp_check_cancelled()
       stat_fn(matrix(stats::rnorm(n * d), nrow = n, ncol = d))
     }, numeric(1L))
+    list(statistic = obs, p.value = (1 + sum(reps >= obs)) / (B + 1))
   })
-  list(statistic = obs, p.value = (1 + sum(reps >= obs)) / (B + 1))
 }
 
 Correlation <- jaspNg::jasp_analysis(
@@ -241,36 +180,78 @@ Correlation <- jaspNg::jasp_analysis(
   df_mat <- amap$safe_df[, v_safe, drop = FALSE]
   Z_mat <- if (length(p_safe) > 0L) amap$safe_df[, p_safe, drop = FALSE] else NULL
 
-  core <- .cor_core_step(
-    df_mat = df_mat,
-    Z_mat = Z_mat,
-    var_names = v_safe,
-    methods = methods,
-    alternative = opts$alternative,
-    na_action = opts$na_action
-  )
+  p <- length(vars)
+  has_partial <- length(p_vars) > 0L
+  df_work <- df_mat
+  Z_work <- Z_mat
+  if (identical(opts$na_action, "listwise")) {
+    all_ok <- if (is.null(Z_work)) {
+      stats::complete.cases(df_work)
+    } else {
+      stats::complete.cases(df_work, Z_work)
+    }
+    df_work <- df_work[all_ok, , drop = FALSE]
+    if (!is.null(Z_work)) Z_work <- Z_work[all_ok, , drop = FALSE]
+  }
 
-  ci_res <- if (isTRUE(opts$ci)) {
-    .cor_ci_step(
-      core_pairs = core,
-      has_partial = length(p_vars) > 0L,
-      methods = methods,
-      ci_level = opts$ci_level,
-      alternative = opts$alternative,
-      bootstrap = opts$ci_bootstrap,
-      boot_samples = opts$ci_bootstrap_samples
-    )
-  } else {
-    NULL
+  core <- list()
+  ci_res <- if (isTRUE(opts$ci)) list() else NULL
+  for (i in seq_len(p - 1L)) {
+    for (j in (i + 1L):p) {
+      jaspNg::jasp_check_cancelled()
+      key <- paste0(i, ":", j)
+      if (is.null(Z_work)) {
+        ok <- stats::complete.cases(df_work[[i]], df_work[[j]])
+        xv <- as.numeric(df_work[[i]][ok]); yv <- as.numeric(df_work[[j]][ok])
+        Zv <- NULL
+      } else {
+        ok <- stats::complete.cases(df_work[[i]], df_work[[j]], Z_work)
+        xv <- as.numeric(df_work[[i]][ok]); yv <- as.numeric(df_work[[j]][ok])
+        Zv <- Z_work[ok, , drop = FALSE]
+      }
+      rec_methods <- list()
+      ci_methods <- list()
+      n_ij <- length(xv)
+      for (m in methods) {
+        jaspNg::jasp_check_cancelled()
+        cm <- .cor_core_step(xv = xv, yv = yv, Zv = Zv, method = m)
+        p_sel <- cm$p[[opts$alternative]]
+        rec_methods[[m]] <- list(
+          r = cm$r,
+          p = p_sel,
+          vsmpr = .vovk_sellke_mpr(p_sel),
+          cov = cm$cov,
+          effect_size = cm$effect_size
+        )
+        if (isTRUE(opts$ci)) {
+          if (isTRUE(opts$ci_bootstrap) && n_ij >= 4L) {
+            b_res <- .cor_boot_step(xv = xv, yv = yv, method = m, boot_samples = as.integer(opts$ci_bootstrap_samples))
+            ci_methods[[m]] <- .cor_boot_ci(b_res, opts$ci_level)
+          } else if (!has_partial) {
+            ci_methods[[m]] <- .cor_ci_step(
+              r = cm$r,
+              n = cm$n,
+              x = if (identical(m, "kendall")) xv else NULL,
+              y = if (identical(m, "kendall")) yv else NULL,
+              method = m,
+              ci_level = opts$ci_level,
+              alternative = opts$alternative
+            )
+          } else {
+            ci_methods[[m]] <- c(lower = NA_real_, upper = NA_real_)
+          }
+        }
+      }
+      core[[key]] <- list(n = as.integer(n_ij), methods = rec_methods)
+      if (isTRUE(opts$ci)) ci_res[[key]] <- ci_methods
+    }
   }
 
   method_lbls <- c(pearson = "Pearson", spearman = "Spearman", kendall = "Kendall")
   r_sym <- c(pearson = "r", spearman = "rho", kendall = "tau B")
   r_title <- c(pearson = "Pearson's r", spearman = "Spearman's rho", kendall = "Kendall's tau B")
   disp_vars <- unname(amap$o2d[vars])
-  p <- length(vars)
   ci_pct <- round(opts$ci_level * 100)
-  has_partial <- length(p_vars) > 0L
   tbl_title <- if (has_partial) {
     paste0("Partial Correlations (conditioning on ", paste(.col_disp(data, p_vars), collapse = ", "), ")")
   } else {
