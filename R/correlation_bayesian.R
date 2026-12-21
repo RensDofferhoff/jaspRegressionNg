@@ -17,7 +17,7 @@ CorrelationBayesianOptions <- jaspNg::jasp_options(
   matrix_plot = jaspNg::opt_bool(default = FALSE),
   matrix_plot_density = jaspNg::opt_bool(default = FALSE),
   matrix_plot_posterior = jaspNg::opt_bool(default = FALSE),
-  prior_width = jaspNg::opt_number(default = 1.0, min = 0.003, max = 2.0),
+  prior_width = jaspNg::opt_formula(default = 1.0, min = 0.003, max = 2.0),
   variable_pairs = jaspNg::opt_list(default = list()),
   pairs_method = jaspNg::opt_enum(c("pearson", "spearman", "kendall"), default = "pearson"),
   scatter_plot = jaspNg::opt_bool(default = FALSE),
