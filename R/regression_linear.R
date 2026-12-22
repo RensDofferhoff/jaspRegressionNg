@@ -877,7 +877,14 @@ RegressionLinear <- jaspNg::jasp_analysis(
     use_std <- isTRUE(opts$residual_histogram_standardized_plot)
     vals <- if (use_std) final$rstandard else final$residuals
     lbl <- if (use_std) "Standardized Residuals" else "Residuals"
-    p <- jaspGraphsNg::jg_histogram(vals, x_label = lbl, show_density = TRUE, width = 440L, height = 300L)
+    vals_fin <- as.numeric(vals)
+    vals_fin <- vals_fin[is.finite(vals_fin)]
+    hist_breaks <- if (length(vals_fin) >= 2L && is.finite(stats::sd(vals_fin)) && stats::sd(vals_fin) > 0) {
+      jaspGraphsNg::jg_histogram_bin_edges(vals_fin, bin_width_type = "sturges")$edges
+    } else {
+      NULL
+    }
+    p <- jaspGraphsNg::jg_histogram(vals, breaks = hist_breaks, x_label = lbl, show_density = TRUE, width = 440L, height = 300L)
     report$plot("residualHistogramPlot", paste0("Histogram of ", lbl), p, width = 440L, height = 300L)
   }
   if (isTRUE(opts$residual_qq_plot)) {

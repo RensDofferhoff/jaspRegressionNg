@@ -92,8 +92,28 @@
   if (s_w > 0) w / s_w else rep(1.0 / n_m, n_m)
 }
 
+# Exact analytical marginal prior inclusion vector for incomplete/MCMC BAS searches (no grouping).
+.bas_exact_prior_incl <- function(nuis_cols, m_prior, opts_mp) {
+  p_free <- sum(!nuis_cols)
+  if (p_free < 1L) return(NULL)
+  mp <- if (is.list(opts_mp)) opts_mp else list()
+  p_marg <- jaspBayesNg::jb_exact_marginal_prior_incl(
+    p_tested = p_free,
+    model_prior = m_prior,
+    alpha = if (!is.null(mp$beta_binomial_param_a)) as.numeric(mp$beta_binomial_param_a) else 1.0,
+    beta = if (!is.null(mp$beta_binomial_param_b)) as.numeric(mp$beta_binomial_param_b) else 1.0,
+    lambda = if (!is.null(mp$wilson_param_lambda)) as.numeric(mp$wilson_param_lambda) else 1.0,
+    u = if (!is.null(mp$castillo_param_u)) as.numeric(mp$castillo_param_u) else 1.0,
+    p_bernoulli = if (!is.null(mp$bernoulli_param)) as.numeric(mp$bernoulli_param) else 0.5
+  )
+  if (!is.finite(p_marg)) return(NULL)
+  out <- rep(p_marg, length(nuis_cols))
+  out[nuis_cols] <- 1.0
+  out
+}
+
 # Filter BAS object to respect multi-level factor grouping & strong marginal interaction heredity,
-# recomputing term-level prior probabilities and overflow-safe renormalized posterior probabilities.
+# recomputing term-level prior probabilities and log-space posterior probabilities & BF_M.
 .bas_filter_heredity_and_groups <- function(bas_obj, f_full, safe_df, nuis_safe, m_prior, opts_mp) {
   which_mat <- .bas_which_matrix(bas_obj)
   X <- stats::model.matrix(f_full, data = safe_df)
@@ -167,35 +187,66 @@
 
   nuis_term_idx <- which(term_labels %in% nuis_safe)
   nuis_cols <- c(TRUE, assign_v[-1L] %in% nuis_term_idx)
+  p_free <- sum(!nuis_cols)
 
-  # Compute term-level prior probabilities & overflow-safe marginal-likelihood posterior probabilities
+  # Compute term-level prior probabilities and detect incomplete (MCMC / truncated) BAS searches
+  exact_prior_incl <- NULL
   if (has_grouping) {
     pr_p <- .bas_term_model_priors(which_mat, assign_v, nuis_term_idx, m_prior, opts_mp)
   } else {
-    pr_p <- as.numeric(bas_obj$priorprobs)
-    if (length(pr_p) != nrow(which_mat) || any(!is.finite(pr_p)) || sum(pr_p) <= 0) {
+    raw_pr <- as.numeric(bas_obj$priorprobs)
+    raw_pr_valid <- length(raw_pr) == nrow(which_mat) && all(is.finite(raw_pr)) && sum(raw_pr) > 0
+    is_incomplete <- p_free >= 1L && (
+      p_free >= 53L ||
+      nrow(which_mat) < (2 ^ p_free) ||
+      (raw_pr_valid && sum(raw_pr) < 1.0 - 1e-6 && sum(nuis_cols) <= 1L)
+    )
+    if (is_incomplete) {
+      exact_prior_incl <- .bas_exact_prior_incl(nuis_cols, m_prior, opts_mp)
+    }
+    if (!raw_pr_valid) {
       pr_p <- .bas_term_model_priors(which_mat, assign_v, nuis_term_idx, m_prior, opts_mp)
-    } else if (sum(pr_p) > 1 + 1e-6 || any(pr_p > 1) || abs(sum(pr_p) - 1) > 1e-9) {
-      pr_p <- pr_p / sum(pr_p)
+    } else if (sum(raw_pr) > 1 + 1e-6 || any(raw_pr > 1) || abs(sum(raw_pr) - 1) > 1e-9) {
+      pr_p <- raw_pr / sum(raw_pr)
+    } else {
+      pr_p <- raw_pr
     }
   }
 
   lm_vec <- as.numeric(bas_obj$logmarg)
   if (length(lm_vec) == nrow(which_mat) && all(is.finite(lm_vec))) {
-    lw <- lm_vec + log(pmax(pr_p, 1e-300))
-    lw <- lw - max(lw)
-    po_p <- exp(lw)
-    po_p <- po_p / sum(po_p)
-  } else if (!is.null(bas_obj$postprobs.RN) && length(bas_obj$postprobs.RN) == nrow(which_mat) &&
-             all(is.finite(bas_obj$postprobs.RN)) && sum(bas_obj$postprobs.RN) > 0) {
-    po_p <- as.numeric(bas_obj$postprobs.RN)
-    po_p <- po_p / sum(po_p)
+    mp_res <- jaspBayesNg::jb_compute_model_posteriors(lm_vec, pr_p)
+    pr_p <- mp_res$prior_probs
+    po_p <- mp_res$post_probs
+    log_pr_p <- mp_res$log_prior_probs
+    log_po_p <- mp_res$log_post_probs
+    log_bf_m <- if (nrow(which_mat) <= 1L) rep(0.0, nrow(which_mat)) else mp_res$log_bf_m
   } else {
-    po_p <- as.numeric(bas_obj$postprobs)
-    po_p <- po_p / sum(po_p)
+    pr_p[!is.finite(pr_p) | pr_p < 0] <- 0.0
+    if (sum(pr_p) > 0) pr_p <- pr_p / sum(pr_p) else pr_p <- rep(1.0 / nrow(which_mat), nrow(which_mat))
+    if (!is.null(bas_obj$postprobs.RN) && length(bas_obj$postprobs.RN) == nrow(which_mat) &&
+        all(is.finite(bas_obj$postprobs.RN)) && sum(bas_obj$postprobs.RN) > 0) {
+      po_p <- as.numeric(bas_obj$postprobs.RN)
+      po_p <- po_p / sum(po_p)
+    } else {
+      po_p <- as.numeric(bas_obj$postprobs)
+      po_p[!is.finite(po_p) | po_p < 0] <- 0.0
+      if (sum(po_p) > 0) po_p <- po_p / sum(po_p) else po_p <- pr_p
+    }
+    log_pr_p <- log(pmax(pr_p, 0.0))
+    log_po_p <- log(pmax(po_p, 0.0))
+    if (nrow(which_mat) <= 1L) {
+      log_bf_m <- rep(0.0, nrow(which_mat))
+    } else {
+      log_ev <- ifelse(is.finite(log_po_p) & is.finite(log_pr_p), log_po_p - log_pr_p, -Inf)
+      log_bf_m <- jaspBayesNg::jb_compute_model_posteriors(log_ev, pr_p)$log_bf_m
+    }
   }
 
-  probne0 <- pmin(pmax(as.numeric(crossprod(which_mat, po_p)), 0.0), 1.0)
+  probne0 <- vapply(seq_len(ncol(which_mat)), function(j) {
+    inc <- which_mat[, j] > 0L
+    if (!any(inc)) 0.0 else min(max(jaspBayesNg::jb_safe_exp(jaspBayesNg::jb_logsumexp(log_po_p[inc])), 0.0), 1.0)
+  }, numeric(1L))
   probne0[1L] <- 1.0
 
   bas_obj$priorprobs <- pr_p
@@ -211,6 +262,10 @@
     which_mat = which_mat,
     prior_probs = pr_p,
     post_probs = po_p,
+    log_prior_probs = log_pr_p,
+    log_post_probs = log_po_p,
+    log_bf_m = log_bf_m,
+    exact_prior_incl = exact_prior_incl,
     nuis_flags = nuis_cols,
     col_groups = col_groups
   )
@@ -395,6 +450,8 @@
   which_mat <- bas_res$which_mat
   prior_probs <- bas_res$prior_probs
   post_probs <- bas_res$post_probs
+  log_prior_probs <- if (!is.null(bas_res$log_prior_probs)) as.numeric(bas_res$log_prior_probs) else log(pmax(prior_probs, 0.0))
+  log_post_probs <- if (!is.null(bas_res$log_post_probs)) as.numeric(bas_res$log_post_probs) else log(pmax(post_probs, 0.0))
   coef_names <- bas_obj$namesx
   disp_names <- .format_coef_labels(coef_names, amap$s2d, amap$safe_df, style = "paren")
   dep_disp <- .col_disp(data, dep)
@@ -421,7 +478,7 @@
   }, character(1L))
 
   # Posterior odds & Bayes Factors vs reference model (Best or Null)
-  ord <- order(post_probs, decreasing = TRUE)
+  ord <- order(log_post_probs, decreasing = TRUE)
   if (opts$bayes_factor_order == "nullModelTop") {
     # Locate null model index (smallest model size)
     null_idx <- which.min(bas_obj$size)
@@ -437,17 +494,19 @@
   log_bf_ref <- if (has_lm) {
     log_marg - log_marg[ref_idx]
   } else {
-    log(pmax(post_probs / pmax(prior_probs, 1e-300), 1e-300)) -
-      log(max(post_probs[ref_idx] / max(prior_probs[ref_idx], 1e-300), 1e-300))
+    log_ev_fb <- ifelse(is.finite(log_post_probs) & is.finite(log_prior_probs),
+                        log_post_probs - log_prior_probs, -Inf)
+    log_ev_fb - log_ev_fb[ref_idx]
   }
-  # Posterior model odds vs prior model odds (using sum of other probs to avoid 1 - p cancellation)
+  # Cancellation-free log-space model odds BF_M
   if (n_models <= 1L) {
     bf_m <- rep(1.0, n_models)
+  } else if (!is.null(bas_res$log_bf_m) && length(bas_res$log_bf_m) == n_models) {
+    bf_m <- jaspBayesNg::jb_safe_exp(bas_res$log_bf_m)
   } else {
-    po_excl <- vapply(seq_len(n_models), function(m) sum(post_probs[-m]), numeric(1L))
-    pr_excl <- vapply(seq_len(n_models), function(m) sum(prior_probs[-m]), numeric(1L))
-    bf_m <- (post_probs / pmax(po_excl, 1e-300)) /
-      pmax(prior_probs / pmax(pr_excl, 1e-300), 1e-300)
+    log_ev_m <- if (has_lm) log_marg else ifelse(is.finite(log_post_probs) & is.finite(log_prior_probs),
+                                                 log_post_probs - log_prior_probs, -Inf)
+    bf_m <- jaspBayesNg::jb_compute_model_posteriors(log_ev_m, prior_probs)$bf_m
   }
 
   shown_idx <- if (opts$models_shown == "limited") {
@@ -456,13 +515,8 @@
     ord
   }
 
-  bf_lbl <- switch(opts$bayes_factor_type, BF10 = "BF\u2081\u2080", BF01 = "BF\u2080\u2081", LogBF10 = "log(BF\u2081\u2080)", "BF\u2081\u2080")
-  fmt_bf <- function(bf10) {
-    switch(opts$bayes_factor_type, BF10 = bf10, BF01 = 1 / bf10, LogBF10 = log(bf10), bf10)
-  }
-  fmt_bf_log <- function(lbf) {
-    switch(opts$bayes_factor_type, BF10 = exp(lbf), BF01 = exp(-lbf), LogBF10 = lbf, exp(lbf))
-  }
+  bf_lbl <- jaspBayesNg::jb_bf_header(opts$bayes_factor_type)
+  bf_incl_lbl <- jaspBayesNg::jb_bf_incl_header(opts$bayes_factor_type)
 
   # 1. Model Comparison Table
   mc_rows <- lapply(shown_idx, function(m) {
@@ -471,7 +525,7 @@
       priorProbModel = prior_probs[m],
       postProbModel = post_probs[m],
       BFM = bf_m[m],
-      BF = fmt_bf_log(log_bf_ref[m]),
+      BF = jaspBayesNg::jb_recode_bf(NA_real_, opts$bayes_factor_type, log_bf10 = log_bf_ref[m]),
       R2 = if (!is.null(bas_obj$R2) && length(bas_obj$R2) >= m) bas_obj$R2[m] else NA_real_
     )
   })
@@ -522,21 +576,50 @@
 
   inc_res <- if (need_sum || isTRUE(opts$inclusion_probabilities_plot)) {
     if (opts$effects_type == "matchedModels") {
-      .matched_inclusion_bfs(post_probs, prior_probs, which_mat, coef_names,
-                             col_groups = bas_res$col_groups)
+      .matched_inclusion_bfs(
+        post_probs = post_probs,
+        prior_probs = prior_probs,
+        which_mat = which_mat,
+        term_names = coef_names,
+        col_groups = bas_res$col_groups,
+        log_post_probs = log_post_probs,
+        log_prior_probs = log_prior_probs
+      )
     } else {
-      # All models marginal prior/posterior inclusion probabilities
-      p_incl_prior <- as.numeric(crossprod(which_mat, prior_probs))
-      p_incl <- as.numeric(crossprod(which_mat, post_probs))
-      p_excl_prior <- 1 - p_incl_prior
-      p_excl <- 1 - p_incl
-      bf_incl <- ifelse(p_incl_prior >= 1 - 1e-12 | p_excl <= 1e-300, 1.0,
-                        (p_incl / pmax(p_excl, 1e-300)) / (p_incl_prior / pmax(p_excl_prior, 1e-300)))
-      bf_incl[1L] <- 1.0
-      p_incl_prior[1L] <- 1.0; p_excl_prior[1L] <- 0.0
-      p_incl[1L] <- 1.0; p_excl[1L] <- 0.0
-      list(p_incl_prior = p_incl_prior, p_excl_prior = p_excl_prior,
-           p_incl = p_incl, p_excl = p_excl, bf_incl = bf_incl)
+      # Log-space all-models inclusion BFs (zero 1 - p cancellation; exact marginal prior under MCMC/truncated search)
+      res_all <- jaspBayesNg::jb_inclusion_bfs(
+        which_mat = which_mat,
+        log_post_probs = log_post_probs,
+        log_prior_probs = log_prior_probs,
+        forced_mask = bas_res$nuis_flags,
+        exact_prior_incl = bas_res$exact_prior_incl
+      )
+      # Under incomplete/MCMC searches, preserve exact analytical P(incl) even if a non-forced
+      # predictor happened to be included in all or none of the visited models.
+      if (!is.null(bas_res$exact_prior_incl) && length(bas_res$exact_prior_incl) == ncol(which_mat)) {
+        for (j in seq_len(ncol(which_mat))) {
+          if (length(nuis_flags) >= j && isTRUE(nuis_flags[j])) next
+          pr_j <- as.numeric(bas_res$exact_prior_incl[j])
+          if (!is.finite(pr_j) || pr_j <= 0.0 || pr_j >= 1.0) next
+          col_j <- which_mat[, j] > 0L
+          if (all(col_j)) {
+            res_all$p_incl_prior[j] <- pr_j
+            res_all$p_excl_prior[j] <- 1.0 - pr_j
+            res_all$p_incl[j] <- 1.0
+            res_all$p_excl[j] <- 0.0
+            res_all$log_bf_incl[j] <- Inf
+            res_all$bf_incl[j] <- Inf
+          } else if (!any(col_j)) {
+            res_all$p_incl_prior[j] <- pr_j
+            res_all$p_excl_prior[j] <- 1.0 - pr_j
+            res_all$p_incl[j] <- 0.0
+            res_all$p_excl[j] <- 1.0
+            res_all$log_bf_incl[j] <- -Inf
+            res_all$bf_incl[j] <- 0.0
+          }
+        }
+      }
+      res_all
     }
   } else NULL
 
@@ -544,13 +627,14 @@
   ci_over <- sprintf("%g%% Credible Interval", ci_pct)
   if (isTRUE(opts$posterior_summary_table)) {
     ps_rows <- lapply(seq_along(coef_names), function(k) {
+      lbf_k <- if (!is.null(inc_res$log_bf_incl) && length(inc_res$log_bf_incl) >= k) inc_res$log_bf_incl[k] else NULL
       list(
         coefficient = disp_names[k],
         pInclprior = inc_res$p_incl_prior[k],
         pExclprior = inc_res$p_excl_prior[k],
         pIncl = inc_res$p_incl[k],
         pExcl = inc_res$p_excl[k],
-        BFincl = fmt_bf(inc_res$bf_incl[k]),
+        BFincl = jaspBayesNg::jb_recode_bf(inc_res$bf_incl[k], opts$bayes_factor_type, log_bf10 = lbf_k),
         mean = sum_res$means[k],
         sd = sum_res$sds[k],
         lowerCri = sum_res$ci_mat[k, 1L],
@@ -563,7 +647,7 @@
       jaspNg::jasp_col("pExclprior", "P(excl)", type = "number"),
       jaspNg::jasp_col("pIncl", "P(incl|data)", type = "number"),
       jaspNg::jasp_col("pExcl", "P(excl|data)", type = "number"),
-      jaspNg::jasp_col("BFincl", switch(opts$bayes_factor_type, BF10 = "BF\u1d62\u2099\u1d9c\u2097", BF01 = "BF\u2091\u2093\u1d9c\u2097", LogBF10 = "log(BF\u1d62\u2099\u1d9c\u2097)", "BF\u1d62\u2099\u1d9c\u2097"), type = "number"),
+      jaspNg::jasp_col("BFincl", bf_incl_lbl, type = "number"),
       jaspNg::jasp_col("mean", "Mean", type = "number"),
       jaspNg::jasp_col("sd", "SD", type = "number"),
       jaspNg::jasp_col("lowerCri", "Lower", type = "number", overtitle = ci_over),

@@ -18,6 +18,7 @@ Imports:
     combinat,
     emmeans,
     grDevices,
+    jaspBayesNg,
     jaspGraphsNg,
     jaspNg,
     lmtest,
@@ -40,4 +41,5 @@ Config/testthat/edition: 3
 URL: https://github.com/RensDofferhoff/jaspRegressionNg
 Remotes:
     RensDofferhoff/jaspNg,
-    RensDofferhoff/jaspGraphsNg
+    RensDofferhoff/jaspGraphsNg,
+    RensDofferhoff/jaspBayesNg

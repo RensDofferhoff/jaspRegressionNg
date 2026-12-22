@@ -97,36 +97,15 @@ RegressionLinearBayesianOptions <- jaspNg::jasp_options(
   } else {
     do.call(BAS::bas.lm, bas_args)
   }
-  which_mat <- .bas_which_matrix(bas_obj)
-  pr_p <- as.numeric(bas_obj$priorprobs)
-  if (sum(pr_p) > 1 + 1e-6 || any(pr_p > 1) || abs(sum(pr_p) - 1) > 1e-9) pr_p <- pr_p / sum(pr_p)
-  if (sum(pr_p) <= 0 || any(!is.finite(pr_p))) pr_p <- rep(1 / length(pr_p), length(pr_p))
-
-  # Prefer renormalized marginal-likelihood probs (postprobs.RN) over raw MCMC visit counts
-  lm_vec <- as.numeric(bas_obj$logmarg)
-  if (!is.null(bas_obj$postprobs.RN) && length(bas_obj$postprobs.RN) == nrow(which_mat) &&
-      all(is.finite(bas_obj$postprobs.RN)) && sum(bas_obj$postprobs.RN) > 0) {
-    po_p <- as.numeric(bas_obj$postprobs.RN)
-    po_p <- po_p / sum(po_p)
-  } else if (length(lm_vec) == nrow(which_mat) && all(is.finite(lm_vec))) {
-    lw <- lm_vec + log(pmax(pr_p, 1e-300))
-    lw <- lw - max(lw)
-    po_p <- exp(lw)
-    po_p <- po_p / sum(po_p)
-  } else {
-    po_p <- as.numeric(bas_obj$postprobs)
-    po_p <- po_p / sum(po_p)
-  }
-
-  bas_obj$priorprobs <- pr_p
-  bas_obj$postprobs <- po_p
-  bas_obj$postprobs.RN <- po_p
-  probne0 <- pmin(pmax(as.numeric(crossprod(which_mat, po_p)), 0.0), 1.0)
-  probne0[1L] <- 1.0
-  bas_obj$probne0 <- probne0
-
-  nuis_cols <- c(TRUE, bas_obj$namesx[-1L] %in% nuis_safe)
-  bas_obj <- .strip_bas_env(bas_obj)
+  filt <- .bas_filter_heredity_and_groups(
+    bas_obj = bas_obj,
+    f_full = f_full,
+    safe_df = safe_df,
+    nuis_safe = nuis_safe,
+    m_prior = m_prior,
+    opts_mp = opts_mp
+  )
+  filt$bas_obj <- .strip_bas_env(filt$bas_obj)
 
   refit_spec <- list(
     is_logistic = FALSE,
@@ -142,12 +121,16 @@ RegressionLinearBayesianOptions <- jaspNg::jasp_options(
   )
 
   list(
-    bas_obj = bas_obj,
-    which_mat = which_mat,
-    prior_probs = pr_p,
-    post_probs = po_p,
-    nuis_flags = nuis_cols,
-    col_groups = seq_len(ncol(which_mat)),
+    bas_obj = filt$bas_obj,
+    which_mat = filt$which_mat,
+    prior_probs = filt$prior_probs,
+    post_probs = filt$post_probs,
+    log_prior_probs = filt$log_prior_probs,
+    log_post_probs = filt$log_post_probs,
+    log_bf_m = filt$log_bf_m,
+    exact_prior_incl = filt$exact_prior_incl,
+    nuis_flags = filt$nuis_flags,
+    col_groups = filt$col_groups,
     refit_spec = refit_spec
   )
 }

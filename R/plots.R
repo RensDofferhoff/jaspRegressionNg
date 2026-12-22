@@ -534,8 +534,14 @@
         vals <- vals[is.finite(vals)]
         if (isTRUE(use_ranks) && length(vals) > 0L) vals <- rank(vals, ties.method = "average")
         if (isTRUE(show_density) && length(vals) >= 3L && diff(range(vals)) > 0) {
+          hist_breaks <- if (length(vals) >= 2L && is.finite(stats::sd(vals)) && stats::sd(vals) > 0) {
+            jaspGraphsNg::jg_histogram_bin_edges(vals, bin_width_type = "sturges")$edges
+          } else {
+            NULL
+          }
           row_cells[[j]] <- jaspGraphsNg::jg_histogram(
             values = vals,
+            breaks = hist_breaks,
             x_label = if (i == max_p) labels[i] else "",
             y_label = if (j == 1L) "Density" else "",
             show_density = TRUE,

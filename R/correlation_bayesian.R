@@ -36,12 +36,11 @@ CorrelationBayesianOptions <- jaspNg::jasp_options(
 )
 
 .format_bf_value <- function(bf10, bf_type) {
-  if (is.na(bf10) || !is.finite(bf10)) return(bf10)
-  switch(bf_type, BF10 = bf10, BF01 = 1 / bf10, LogBF10 = log(bf10), bf10)
+  jaspBayesNg::jb_recode_bf(bf10, bf_type)
 }
 
 .bf_col_label <- function(bf_type) {
-  switch(bf_type, BF10 = "BF\u2081\u2080", BF01 = "BF\u2080\u2081", LogBF10 = "Log(BF\u2081\u2080)", "BF\u2081\u2080")
+  jaspBayesNg::jb_bf_header(bf_type)
 }
 
 # Gauss hypergeometric 2F1(a, b; c; z) for positive a, b, c > 0 and 0 <= z < 1 (all positive terms).
@@ -506,7 +505,7 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
         .bcor_linearity_impl(pr_xy$x, pr_xy$y, seed_val = NULL)
       }
       val <- if (is.finite(lbf)) {
-        switch(opts$bayes_factor_type, BF10 = exp(lbf), BF01 = exp(-lbf), LogBF10 = lbf, exp(lbf))
+        jaspBayesNg::jb_recode_bf(NA_real_, opts$bayes_factor_type, log_bf10 = lbf)
       } else {
         NA_real_
       }

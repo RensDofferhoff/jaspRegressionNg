@@ -353,17 +353,7 @@
 
 # Vovk-Sellke maximum p-ratio (MPR = 1/(-e*p*log(p)) for p < 1/e, else 1).
 .vovk_sellke_mpr <- function(p) {
-  out <- rep(NA_real_, length(p))
-  ok <- !is.na(p)
-  if (!any(ok)) return(out)
-  p_ok <- p[ok]
-  e_inv <- exp(-1)
-  res <- rep(1, length(p_ok))
-  small <- p_ok > 0 & p_ok < e_inv
-  res[small] <- -1 / (exp(1) * p_ok[small] * log(p_ok[small]))
-  res[p_ok <= 0] <- Inf
-  out[ok] <- res
-  out
+  jaspBayesNg::jb_vovk_sellke_mpr(p)
 }
 
 # Pure-R vectorized Kendall concordance sum vector matching Classic src/concordances.cpp.
@@ -716,55 +706,26 @@
 # Exact matched-model inclusion Bayes factor matching Classic BANOVAcomputMatchedInclusion.
 # which_mat: integer/logical matrix (n_models x p) indicating variable presence.
 # col_groups: optional integer vector of length p grouping multi-level factor dummies together.
-.matched_inclusion_bfs <- function(post_probs, prior_probs, which_mat, term_names, col_groups = NULL) {
-  p <- ncol(which_mat)
-  if (is.null(col_groups) || length(col_groups) != p) {
-    col_groups <- seq_len(p)
+# Delegates to log-space jaspBayesNg::jb_matched_inclusion_bfs while preserving backwards compatibility.
+.matched_inclusion_bfs <- function(post_probs, prior_probs, which_mat, term_names = NULL,
+                                   col_groups = NULL, log_post_probs = NULL, log_prior_probs = NULL) {
+  lp <- if (!is.null(log_post_probs)) {
+    as.numeric(log_post_probs)
+  } else {
+    log(pmax(as.numeric(post_probs), 0.0))
   }
-  out_prior <- numeric(p)
-  out_post <- numeric(p)
-  out_bf <- numeric(p)
-  for (j in seq_len(p)) {
-    col_j <- which_mat[, j] > 0
-    if (all(col_j)) {
-      out_prior[j] <- 1; out_post[j] <- 1; out_bf[j] <- 1
-      next
-    }
-    # Models matched on all other covariates/terms outside j's group
-    same_grp <- which(col_groups == col_groups[j])
-    other_cols <- which_mat[, -same_grp, drop = FALSE]
-    sig <- if (ncol(other_cols) > 0L) {
-      apply(other_cols, 1L, paste, collapse = ",")
-    } else {
-      rep("", nrow(which_mat))
-    }
-    has_j <- col_j
-    no_j <- !col_j
-    # Match rows with same signature of other covariates where one has j and one does not
-    sigs_both <- intersect(sig[has_j], sig[no_j])
-    idx_in <- which(has_j & (sig %in% sigs_both))
-    idx_out <- which(no_j & (sig %in% sigs_both))
-    if (length(idx_in) == 0L || length(idx_out) == 0L) {
-      pr_in <- sum(prior_probs[has_j]); po_in <- sum(post_probs[has_j])
-      pr_out <- sum(prior_probs[no_j]); po_out <- sum(post_probs[no_j])
-    } else {
-      pr_in <- sum(prior_probs[idx_in]); po_in <- sum(post_probs[idx_in])
-      pr_out <- sum(prior_probs[idx_out]); po_out <- sum(post_probs[idx_out])
-    }
-    pr_tot <- pr_in + pr_out
-    po_tot <- po_in + po_out
-    out_prior[j] <- if (pr_tot > 0) pr_in / pr_tot else NA_real_
-    out_post[j] <- if (po_tot > 0) po_in / po_tot else NA_real_
-    out_bf[j] <- if (pr_in > 0 && pr_out > 0 && po_out > 0) {
-      (po_in / po_out) / (pr_in / pr_out)
-    } else if (pr_in > 0 && pr_out > 0 && po_in > 0 && po_out == 0) {
-      Inf
-    } else {
-      NA_real_
-    }
+  lpr <- if (!is.null(log_prior_probs)) {
+    as.numeric(log_prior_probs)
+  } else {
+    log(pmax(as.numeric(prior_probs), 0.0))
   }
-  list(p_incl_prior = out_prior, p_excl_prior = 1 - out_prior,
-       p_incl = out_post, p_excl = 1 - out_post, bf_incl = out_bf)
+  jaspBayesNg::jb_matched_inclusion_bfs(
+    which_mat = which_mat,
+    log_post_probs = lp,
+    log_prior_probs = lpr,
+    col_groups = col_groups,
+    normalize_matched = TRUE
+  )
 }
 
 # Self-contained forward / backward / stepwise linear regression engine
