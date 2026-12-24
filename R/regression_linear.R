@@ -3,8 +3,8 @@
 RegressionLinearOptions <- jaspNg::jasp_options(
   dependent = jaspNg::opt_var(default = NULL),
   method = jaspNg::opt_enum(c("enter", "backward", "forward", "stepwise"), default = "enter"),
-  covariates = jaspNg::opt_vars(default = character(0)),
-  factors = jaspNg::opt_vars(default = character(0)),
+  covariates = jaspNg::opt_vars(default = character(0), min_numeric_levels = 2L),
+  factors = jaspNg::opt_vars(default = character(0), min_levels = 2L),
   weights = jaspNg::opt_var(default = NULL),
   model_terms = jaspNg::opt_list(default = list()),
   nested = jaspNg::opt_bool(default = TRUE),

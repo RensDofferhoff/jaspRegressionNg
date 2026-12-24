@@ -1,7 +1,7 @@
 # Bayesian Correlation (Pearson & Kendall Bayes factors, Credible Intervals, Robustness/Sequential Plots)
 
 CorrelationBayesianOptions <- jaspNg::jasp_options(
-  variables = jaspNg::opt_vars(default = character(0)),
+  variables = jaspNg::opt_vars(default = character(0), min_numeric_levels = 2L),
   pearson = jaspNg::opt_bool(default = TRUE),
   spearman = jaspNg::opt_bool(default = FALSE),
   kendall = jaspNg::opt_bool(default = FALSE),

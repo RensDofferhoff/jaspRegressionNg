@@ -3,7 +3,7 @@
 RegressionLinearBayesianOptions <- jaspNg::jasp_options(
   model_terms = jaspNg::opt_list(default = list()),
   dependent = jaspNg::opt_var(default = NULL),
-  covariates = jaspNg::opt_vars(default = character(0)),
+  covariates = jaspNg::opt_vars(default = character(0), min_numeric_levels = 2L),
   weights = jaspNg::opt_var(default = NULL),
   posterior_summary_table = jaspNg::opt_bool(default = FALSE),
   effects_type = jaspNg::opt_enum(c("allModels", "matchedModels"), default = "allModels"),

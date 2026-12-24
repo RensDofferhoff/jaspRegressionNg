@@ -397,7 +397,11 @@ GeneralizedLinearModel <- jaspNg::jasp_analysis(
   if (opts$family == "bernoulli") {
     df[[dep]] <- factor(df[[dep]])
     if (nlevels(df[[dep]]) != 2L) {
-      jaspNg::jasp_validation_error("The Bernoulli family requires the dependent variable to have exactly 2 levels.")
+      jaspNg::jasp_validation_error(
+        "The Bernoulli family requires the dependent variable to have exactly 2 levels.",
+        option = "dependent",
+        variable = .col_disp(data, dep)
+      )
     }
   } else if (opts$family == "binomial") {
     if (is.null(w_col) || any(df[[w_col]] <= 0) || any(abs(df[[w_col]] - round(df[[w_col]])) > 1e-8)) {

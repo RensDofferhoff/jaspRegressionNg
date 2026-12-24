@@ -1,8 +1,8 @@
 # Correlation analysis (Pearson, Spearman, Kendall, Partial, Assumptions, Plots)
 
 CorrelationOptions <- jaspNg::jasp_options(
-  variables = jaspNg::opt_vars(default = character(0)),
-  partial_out_variables = jaspNg::opt_vars(default = character(0)),
+  variables = jaspNg::opt_vars(default = character(0), min_numeric_levels = 2L),
+  partial_out_variables = jaspNg::opt_vars(default = character(0), min_numeric_levels = 2L),
   pearson = jaspNg::opt_bool(default = TRUE),
   spearman = jaspNg::opt_bool(default = FALSE),
   kendalls_tau_b = jaspNg::opt_bool(default = FALSE),

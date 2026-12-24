@@ -3,8 +3,8 @@
 RegressionLogisticBayesianOptions <- jaspNg::jasp_options(
   model_terms = jaspNg::opt_list(default = list()),
   dependent = jaspNg::opt_var(default = NULL),
-  covariates = jaspNg::opt_vars(default = character(0)),
-  factors = jaspNg::opt_vars(default = character(0)),
+  covariates = jaspNg::opt_vars(default = character(0), min_numeric_levels = 2L),
+  factors = jaspNg::opt_vars(default = character(0), min_levels = 2L),
   weights = jaspNg::opt_var(default = NULL),
   posterior_summary_table = jaspNg::opt_bool(default = FALSE),
   effects_type = jaspNg::opt_enum(c("allModels", "matchedModels"), default = "allModels"),
@@ -193,7 +193,11 @@ RegressionLogisticBayesian <- jaspNg::jasp_analysis(
 
   df[[dep]] <- factor(df[[dep]])
   if (nlevels(df[[dep]]) != 2L) {
-    jaspNg::jasp_validation_error("Dependent variable must have exactly 2 levels.")
+    jaspNg::jasp_validation_error(
+      "Dependent variable must have exactly 2 levels.",
+      option = "dependent",
+      variable = .col_disp(data, dep)
+    )
   }
   for (fc in facs) {
     if (!is.factor(df[[fc]])) {
