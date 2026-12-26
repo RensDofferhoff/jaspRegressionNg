@@ -789,7 +789,7 @@ GeneralizedLinearModel <- jaspNg::jasp_analysis(
                         paste0("devVsPred_", j), paste0("Deviance Residuals vs. ", .col_disp(data, pv)))
       }
     }
-    if (isTRUE(opts$deviance_residual_qq_plot)) {
+    if (isTRUE(opts$deviance_residual_qq_plot) && sum(is.finite(fit_res$rstandard_dev)) >= 2L) {
       p <- jaspGraphsNg::jg_qq_plot(fit_res$rstandard_dev, row_ids = rids, y_label = "Std. Deviance Residuals", standardize = FALSE)
       report$plot("devQq", "Deviance Residual Q-Q Plot", p)
     }
@@ -805,7 +805,7 @@ GeneralizedLinearModel <- jaspNg::jasp_analysis(
                         paste0("pearVsPred_", j), paste0("Pearson Residuals vs. ", .col_disp(data, pv)))
       }
     }
-    if (isTRUE(opts$pearson_residual_qq_plot)) {
+    if (isTRUE(opts$pearson_residual_qq_plot) && sum(is.finite(fit_res$rstandard_pear)) >= 2L) {
       p <- jaspGraphsNg::jg_qq_plot(fit_res$rstandard_pear, row_ids = rids, y_label = "Std. Pearson Residuals", standardize = FALSE)
       report$plot("pearQq", "Pearson Residual Q-Q Plot", p)
     }
@@ -821,7 +821,7 @@ GeneralizedLinearModel <- jaspNg::jasp_analysis(
                         paste0("quantVsPred_", j), paste0("Quantile Residuals vs. ", .col_disp(data, pv)))
       }
     }
-    if (isTRUE(opts$quantile_residual_qq_plot) && !is.null(qres_std)) {
+    if (isTRUE(opts$quantile_residual_qq_plot) && !is.null(qres_std) && sum(is.finite(qres_std)) >= 2L) {
       p <- jaspGraphsNg::jg_qq_plot(qres_std, row_ids = rids, y_label = "Std. Quantile Residuals", standardize = FALSE)
       report$plot("quantQq", "Quantile Residual Q-Q Plot", p)
     }

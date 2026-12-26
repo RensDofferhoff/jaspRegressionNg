@@ -779,7 +779,7 @@
     if (!is.null(p)) report$plot("residualsVsFittedPlot", "Residuals vs. Fitted (Model Averaged)", p)
   }
 
-  if (isTRUE(opts$qq_plot) && !is.null(pred_info)) {
+  if (isTRUE(opts$qq_plot) && !is.null(pred_info) && sum(is.finite(pred_info$residuals)) >= 2L) {
     p <- jaspGraphsNg::jg_qq_plot(pred_info$residuals, row_ids = rids,
                                   y_label = "Standardized Residuals", standardize = TRUE)
     report$plot("qqPlot", "Q-Q Plot of Model Averaged Residuals", p)

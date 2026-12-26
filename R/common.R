@@ -60,6 +60,10 @@
     ok <- rep(TRUE, nrow(raw))
   } else {
     ok <- stats::complete.cases(raw[, chk_cols, drop = FALSE])
+    for (cn in chk_cols) {
+      v <- raw[[cn]]
+      if (is.numeric(v)) ok <- ok & is.finite(v)
+    }
   }
   list(
     df = raw[ok, , drop = FALSE],

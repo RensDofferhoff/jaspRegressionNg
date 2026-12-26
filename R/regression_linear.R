@@ -887,7 +887,7 @@ RegressionLinear <- jaspNg::jasp_analysis(
     p <- jaspGraphsNg::jg_histogram(vals, breaks = hist_breaks, x_label = lbl, show_density = TRUE, width = 440L, height = 300L)
     report$plot("residualHistogramPlot", paste0("Histogram of ", lbl), p, width = 440L, height = 300L)
   }
-  if (isTRUE(opts$residual_qq_plot)) {
+  if (isTRUE(opts$residual_qq_plot) && sum(is.finite(final$rstandard)) >= 2L) {
     p <- jaspGraphsNg::jg_qq_plot(
       final$rstandard,
       row_ids = rids,

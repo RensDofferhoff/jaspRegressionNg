@@ -122,11 +122,19 @@ CorrelationOptions <- jaspNg::jasp_options(
 .energy_normality_test <- jaspNg::jasp_step(cache = "always") %jasp% function(mat, B = 150L) {
   mat <- as.matrix(mat)
   mat <- mat[stats::complete.cases(mat), , drop = FALSE]
+  ok_fin <- apply(mat, 1L, function(r) all(is.finite(r)))
+  mat <- mat[ok_fin, , drop = FALSE]
   n <- nrow(mat); d <- ncol(mat)
   if (n < 5L || d < 1L) return(list(statistic = NA_real_, p.value = NA_real_))
+  sds <- apply(mat, 2L, stats::sd)
+  if (any(!is.finite(sds)) || any(sds <= 0)) return(list(statistic = NA_real_, p.value = NA_real_))
+  # Rescale extreme or mixed-scale columns before whitening (Energy test is affine-invariant)
+  if (max(sds) > 1e3 || min(sds) < 1e-3) {
+    mat <- sweep(sweep(mat, 2L, colMeans(mat), "-"), 2L, sds, "/")
+  }
   S <- stats::cov(mat)
   eig <- eigen(S, symmetric = TRUE)
-  if (any(eig$values <= 1e-10)) return(list(statistic = NA_real_, p.value = NA_real_))
+  if (any(!is.finite(eig$values)) || any(eig$values <= 1e-10)) return(list(statistic = NA_real_, p.value = NA_real_))
   inv_sqrt <- eig$vectors %*% diag(1 / sqrt(eig$values), nrow = d) %*% t(eig$vectors)
   z <- sweep(mat, 2L, colMeans(mat), "-") %*% inv_sqrt
   stat_fn <- function(Z) {
