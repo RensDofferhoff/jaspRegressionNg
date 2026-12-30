@@ -112,7 +112,7 @@ CorrelationOptions <- jaspNg::jasp_options(
 
 .cor_ci_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(
     r, n, x, y, method, ci_level, alternative) {
-  .correlation_ci(
+  jaspStatsNg::js_correlation_ci(
     r = r, n = n, x = x, y = y,
     method = method, ci_level = ci_level, alternative = alternative
   )
@@ -440,15 +440,15 @@ Correlation <- jaspNg::jasp_analysis(
     mv_mat <- as.matrix(df_mat[stats::complete.cases(df_mat), , drop = FALSE])
     mv_rows <- list()
     if (isTRUE(opts$assumption_check_multivariate_shapiro)) {
-      st <- .multivariate_shapiro(mv_mat)
+      st <- jaspStatsNg::js_multivariate_shapiro(mv_mat)
       mv_rows[[length(mv_rows) + 1L]] <- list(test = "Shapiro-Wilk", statistic = st$statistic, p = st$p.value)
     }
     if (isTRUE(opts$assumption_check_multivariate_royston)) {
-      rt <- .royston_test(mv_mat)
+      rt <- jaspStatsNg::js_royston_test(mv_mat)
       mv_rows[[length(mv_rows) + 1L]] <- list(test = "Royston", statistic = rt$statistic, p = rt$p.value)
     }
     if (isTRUE(opts$assumption_check_multivariate_mardia)) {
-      mt <- .mardia_test(mv_mat)
+      mt <- jaspStatsNg::js_mardia_test(mv_mat, ddof = 0L)
       mv_rows[[length(mv_rows) + 1L]] <- list(test = "Mardia Skewness", statistic = mt$skew_stat, p = mt$skew_p)
       mv_rows[[length(mv_rows) + 1L]] <- list(test = "Mardia Kurtosis", statistic = mt$kurt_stat, p = mt$kurt_p)
     }
@@ -475,15 +475,15 @@ Correlation <- jaspNg::jasp_analysis(
         pm <- pm[stats::complete.cases(pm), , drop = FALSE]
         pair_lbl <- paste0(disp_vars[i], " - ", disp_vars[j])
         if (isTRUE(opts$assumption_check_pairwise_shapiro)) {
-          st <- .multivariate_shapiro(pm)
+          st <- jaspStatsNg::js_multivariate_shapiro(pm)
           pw_rows[[length(pw_rows) + 1L]] <- list(pair = pair_lbl, test = "Shapiro-Wilk", statistic = st$statistic, p = st$p.value)
         }
         if (isTRUE(opts$assumption_check_pairwise_royston)) {
-          rt <- .royston_test(pm)
+          rt <- jaspStatsNg::js_royston_test(pm)
           pw_rows[[length(pw_rows) + 1L]] <- list(pair = pair_lbl, test = "Royston", statistic = rt$statistic, p = rt$p.value)
         }
         if (isTRUE(opts$assumption_check_pairwise_mardia)) {
-          mt <- .mardia_test(pm)
+          mt <- jaspStatsNg::js_mardia_test(pm, ddof = 0L)
           pw_rows[[length(pw_rows) + 1L]] <- list(pair = pair_lbl, test = "Mardia Skewness", statistic = mt$skew_stat, p = mt$skew_p)
           pw_rows[[length(pw_rows) + 1L]] <- list(pair = pair_lbl, test = "Mardia Kurtosis", statistic = mt$kurt_stat, p = mt$kurt_p)
         }

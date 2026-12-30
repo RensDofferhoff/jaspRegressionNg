@@ -171,11 +171,7 @@ CorrelationBayesianOptions <- jaspNg::jasp_options(
         error = function(e) NULL
       )
     }
-    bas_fit <- if (!is.null(seed_val)) {
-      jaspNg::jasp_with_seed(as.integer(seed_val), run_bas())
-    } else {
-      run_bas()
-    }
+    bas_fit <- jaspNg::jasp_with_optional_seed(!is.null(seed_val), seed_val, run_bas())
     if (!is.null(bas_fit)) {
       idx_lin <- which(vapply(bas_fit$which, function(w) identical(as.integer(w), c(0L, 1L)), logical(1L)))
       idx_quad <- which(vapply(bas_fit$which, function(w) identical(as.integer(w), c(0L, 1L, 2L)), logical(1L)))
@@ -220,11 +216,7 @@ CorrelationBayesianOptions <- jaspNg::jasp_options(
       obj
     }
   }
-  if (!is.null(seed_val)) {
-    jaspNg::jasp_with_seed(as.integer(seed_val), run_bcor())
-  } else {
-    run_bcor()
-  }
+  jaspNg::jasp_with_optional_seed(!is.null(seed_val), seed_val, run_bcor())
 }
 
 .bcor_core_pair_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(

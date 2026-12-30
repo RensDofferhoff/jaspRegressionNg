@@ -105,7 +105,7 @@ RegressionLinearBayesianOptions <- jaspNg::jasp_options(
     m_prior = m_prior,
     opts_mp = opts_mp
   )
-  filt$bas_obj <- .strip_bas_env(filt$bas_obj)
+  filt$bas_obj <- jaspNg::jasp_strip_model_env(filt$bas_obj)
 
   refit_spec <- list(
     is_logistic = FALSE,

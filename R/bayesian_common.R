@@ -1,15 +1,5 @@
 # Shared Bayesian Regression helpers for RegressionLinearBayesian and RegressionLogisticBayesian
 
-.strip_bas_env <- function(bas_obj) {
-  bas_obj <- jaspNg::jasp_strip_model_env(bas_obj)
-  if (is.list(bas_obj)) {
-    if (!is.null(bas_obj$include.always) && inherits(bas_obj$include.always, "formula")) {
-      environment(bas_obj$include.always) <- baseenv()
-    }
-  }
-  bas_obj
-}
-
 .normalize_bas_mp <- function(m_prior, opts) {
   switch(
     m_prior,
@@ -402,11 +392,7 @@
       }
     )
   }
-  ci_mat <- if (!is.null(seed_val)) {
-    jaspNg::jasp_with_seed(as.integer(seed_val), run_ci())
-  } else {
-    run_ci()
-  }
+  ci_mat <- jaspNg::jasp_with_optional_seed(!is.null(seed_val), seed_val, run_ci())
   list(
     means = as.numeric(coef_bma$postmean),
     sds = as.numeric(coef_bma$postsd),

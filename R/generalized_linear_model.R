@@ -93,27 +93,11 @@ GeneralizedLinearModelOptions <- jaspNg::jasp_options(
   fam
 }
 
+# S4-aware wrapper for VGAM vglm objects (`jasp_strip_model_env` skips S4 slots).
 .strip_vglm_env <- function(fit) {
   if (methods::is(fit, "vglm")) {
-    if (is.list(fit@terms)) {
-      for (nm in names(fit@terms)) {
-        if (!is.null(attr(fit@terms[[nm]], ".Environment"))) {
-          attr(fit@terms[[nm]], ".Environment") <- baseenv()
-        }
-      }
-    }
-    if (!is.null(attr(fit@terms, ".Environment"))) {
-      attr(fit@terms, ".Environment") <- baseenv()
-    }
-    if (!is.null(fit@model)) {
-      mt <- attr(fit@model, "terms")
-      if (!is.null(mt)) {
-        attr(mt, ".Environment") <- baseenv()
-        attr(fit@model, "terms") <- mt
-      }
-    }
-    if (is.list(fit@misc) && inherits(fit@misc$formula, "formula")) {
-      environment(fit@misc$formula) <- baseenv()
+    for (sn in intersect(methods::slotNames(fit), c("terms", "model", "misc"))) {
+      methods::slot(fit, sn) <- jaspNg::jasp_strip_model_env(methods::slot(fit, sn))
     }
   }
   fit
@@ -356,11 +340,7 @@ GeneralizedLinearModelOptions <- jaspNg::jasp_options(
 # Stochastic quantile residuals helper + always-cached seeded wrapper.
 .glm_qresid_impl <- function(fit_obj, seed_val = NULL) {
   run <- function() tryCatch(statmod::qresid(fit_obj), error = function(e) NULL)
-  if (!is.null(seed_val)) {
-    jaspNg::jasp_with_seed(as.integer(seed_val), run())
-  } else {
-    run()
-  }
+  jaspNg::jasp_with_optional_seed(!is.null(seed_val), seed_val, run())
 }
 
 .glm_qresid_step <- jaspNg::jasp_step(cache = "always") %jasp% function(fit_obj, seed_val) {

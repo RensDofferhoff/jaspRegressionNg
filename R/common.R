@@ -1,11 +1,5 @@
 # Shared utilities for jaspRegressionNg (D11 _end token safe, zero legacy deps)
 
-# Wrap a column or symbol name in backticks for safe formula construction.
-.bt <- function(x) {
-  x <- as.character(x)
-  ifelse(nzchar(x), paste0("`", gsub("`", "``", x, fixed = TRUE), "`"), x)
-}
-
 # Normalize optional variable selection from QML ("" or character(0) -> NULL).
 .safe_var <- function(x) {
   if (is.null(x) || length(x) == 0L) return(NULL)
@@ -77,14 +71,13 @@
 # (BAS, VGAM, logistf, emmeans) never see D11 _end tokens or Unicode symbols.
 .make_alias_map <- function(df, cols, data) {
   cols <- unique(intersect(as.character(cols), names(df)))
-  safe <- paste0("v", seq_along(cols))
-  o2s <- stats::setNames(safe, cols)
-  s2o <- stats::setNames(cols, safe)
-  disp <- .col_disp(data, cols)
-  s2d <- stats::setNames(disp, safe)
-  o2d <- stats::setNames(disp, cols)
-  safe_df <- df[, cols, drop = FALSE]
-  names(safe_df) <- safe
+  am <- jaspNg::jasp_alias_map(cols, prefix = "v")
+  o2s <- am$to_safe
+  s2o <- am$to_orig
+  disp <- .col_disp(data, am$cols)
+  s2d <- stats::setNames(disp, unname(o2s))
+  o2d <- stats::setNames(disp, am$cols)
+  safe_df <- jaspNg::jasp_rename_to_safe(df[, am$cols, drop = FALSE], am)
   list(safe_df = safe_df, o2s = o2s, s2o = s2o, s2d = s2d, o2d = o2d)
 }
 
@@ -108,9 +101,25 @@
   jaspNg::jasp_format_term(term_vars, data = o2d, sep = sep)
 }
 
-# Build a regression formula on safe aliases.
+# Build a regression formula on safe aliases (delegating standard formulas to
+# jaspNg::jasp_safe_formula while supporting quadratic I(v^2) and offset(v) terms).
 .build_safe_formula <- function(dep_orig, terms_list, o2s, intercept = TRUE,
                                 offset_orig = NULL, env = baseenv()) {
+  has_quad <- length(terms_list) > 0L && any(vapply(
+    terms_list,
+    function(tv) length(tv) == 2L && identical(as.character(tv[1L]), as.character(tv[2L])),
+    logical(1L)
+  ))
+  has_off <- !is.null(offset_orig) && nzchar(offset_orig) && (offset_orig %in% names(o2s))
+  if (!has_quad && !has_off) {
+    return(jaspNg::jasp_safe_formula(
+      lhs       = dep_orig,
+      rhs_terms = terms_list,
+      alias_map = o2s,
+      intercept = intercept,
+      env       = env
+    ))
+  }
   lhs <- o2s[[dep_orig]]
   rhs_parts <- character(0)
   if (!isTRUE(intercept)) rhs_parts <- "0"
@@ -120,12 +129,11 @@
   } else if (isTRUE(intercept)) {
     rhs_parts <- "1"
   }
-  if (!is.null(offset_orig) && nzchar(offset_orig) && offset_orig %in% names(o2s)) {
+  if (has_off) {
     rhs_parts <- c(rhs_parts, paste0("offset(", o2s[[offset_orig]], ")"))
   }
   if (length(rhs_parts) == 0L) rhs_parts <- "1"
-  f_str <- paste(lhs, "~", paste(rhs_parts, collapse = " + "))
-  stats::as.formula(f_str, env = env)
+  stats::as.formula(paste(lhs, "~", paste(rhs_parts, collapse = " + ")), env = env)
 }
 
 # Normalize a single QML term element (can be list(components=..., isNuisance=...),
@@ -337,146 +345,7 @@
 
 # Vovk-Sellke maximum p-ratio (MPR = 1/(-e*p*log(p)) for p < 1/e, else 1).
 .vovk_sellke_mpr <- function(p) {
-  jaspBayesNg::jb_vovk_sellke_mpr(p)
-}
-
-# Pure-R vectorized Kendall concordance sum vector matching Classic src/concordances.cpp.
-# Returns numeric vector C where C[i] = sum_{j != i} sign((x_i - x_j) * (y_i - y_j)).
-.concordance_vector <- function(x, y) {
-  n <- length(x)
-  if (n < 2L) return(rep(0, n))
-  x <- as.numeric(x)
-  y <- as.numeric(y)
-  out <- numeric(n)
-  block <- 256L
-  starts <- seq.int(1L, n, by = block)
-  for (s in starts) {
-    jaspNg::jasp_check_cancelled()
-    e <- min(s + block - 1L, n)
-    idx <- s:e
-    dx <- outer(x[idx], x, "-")
-    dy <- outer(y[idx], y, "-")
-    out[idx] <- rowSums(sign(dx) * sign(dy))
-  }
-  out
-}
-
-# Correlation CI helper matching Classic jaspRegression (Pearson Fisher z, Spearman Fieller,
-# Kendall concordance SE).
-.correlation_ci <- function(r, n, x = NULL, y = NULL, method = c("pearson", "spearman", "kendall"),
-                            ci_level = 0.95, alternative = c("twoSided", "greater", "less")) {
-  method <- match.arg(method)
-  alternative <- match.arg(alternative)
-  if (is.na(r) || is.na(n) || n < 4L) return(c(lower = NA_real_, upper = NA_real_))
-  alpha <- 1 - ci_level
-  z_crit <- if (alternative == "twoSided") {
-    stats::qnorm(alpha / 2, lower.tail = FALSE)
-  } else {
-    stats::qnorm(alpha, lower.tail = FALSE)
-  }
-  if (method == "pearson") {
-    if (abs(r) >= 1) {
-      lo <- if (r > 0) 1 else -1
-      up <- lo
-    } else {
-      z <- atanh(r)
-      se <- 1 / sqrt(n - 3)
-      lo <- tanh(z - z_crit * se)
-      up <- tanh(z + z_crit * se)
-    }
-  } else if (method == "spearman") {
-    if (abs(r) >= 1) {
-      lo <- if (r > 0) 1 else -1
-      up <- lo
-    } else {
-      z <- atanh(r)
-      se <- 1 / sqrt(n - 3)
-      lo <- tanh(z - z_crit * se)
-      up <- tanh(z + z_crit * se)
-    }
-  } else {
-    conc <- .concordance_vector(x, y)
-    sigma_sq <- (2 * (n - 2) * stats::var(conc) / (n * (n - 1)) + 1 - r^2) * 2 / (n * (n - 1))
-    if (!is.finite(sigma_sq) || sigma_sq < 0) return(c(lower = NA_real_, upper = NA_real_))
-    se <- sqrt(sigma_sq)
-    lo <- max(-1, r - z_crit * se)
-    up <- min(1, r + z_crit * se)
-  }
-  if (alternative == "greater") up <- 1
-  if (alternative == "less") lo <- -1
-  c(lower = lo, upper = up)
-}
-
-# Multivariate normality Shapiro-Wilk test using mvShapiroTest::mvShapiro.Test.
-.multivariate_shapiro <- function(mat) {
-  mat <- as.matrix(mat)
-  mat <- mat[stats::complete.cases(mat), , drop = FALSE]
-  if (nrow(mat) < 12L || nrow(mat) > 5000L || ncol(mat) < 2L) {
-    return(list(statistic = NA_real_, p.value = NA_real_))
-  }
-  res <- tryCatch(mvShapiroTest::mvShapiro.Test(mat), error = function(e) NULL)
-  if (is.null(res)) return(list(statistic = NA_real_, p.value = NA_real_))
-  list(statistic = unname(as.numeric(res$statistic)), p.value = unname(as.numeric(res$p.value)))
-}
-
-# Royston multivariate normality test (Royston 1995, pure R stats).
-.royston_test <- function(mat) {
-  mat <- as.matrix(mat)
-  mat <- mat[stats::complete.cases(mat), , drop = FALSE]
-  n <- nrow(mat); p <- ncol(mat)
-  if (n < 4L || n > 2000L || p < 2L) return(list(statistic = NA_real_, p.value = NA_real_))
-  z <- vapply(seq_len(p), function(j) {
-    w <- stats::shapiro.test(mat[, j])$statistic
-    if (n <= 11L) {
-      g <- -2.273 + 0.459 * n
-      mu <- 0.5440 - 0.39978 * n + 0.025054 * n^2 - 0.0006714 * n^3
-      sd_w <- exp(1.3822 - 0.77857 * n + 0.062767 * n^2 - 0.0020322 * n^3)
-      y <- -log(g - log(1 - w))
-    } else {
-      ln <- log(n)
-      mu <- -1.5861 - 0.31082 * ln - 0.083751 * ln^2 + 0.0038915 * ln^3
-      sd_w <- exp(-0.4803 - 0.082676 * ln + 0.0030302 * ln^2)
-      y <- log(1 - w)
-    }
-    (y - mu) / sd_w
-  }, numeric(1L))
-  r_val <- (stats::qnorm(stats::pnorm(-z) / 2))^2
-  u <- 0.715
-  v <- 0.21364 + 0.015124 * (log(n))^2 - 0.0018034 * (log(n))^3
-  R <- stats::cor(mat)
-  nc <- (R^5) * (1 - (u / v) * (1 - R)^u)
-  t_off <- (sum(nc) - p) / (p^2 - p)
-  e_val <- p / (1 + (p - 1) * t_off)
-  H <- e_val * sum(r_val) / p
-  pval <- stats::pchisq(H, df = e_val, lower.tail = FALSE)
-  list(statistic = H, p.value = pval)
-}
-
-# Mardia's multivariate skewness & kurtosis test (pure R).
-.mardia_test <- function(mat) {
-  mat <- as.matrix(mat)
-  mat <- mat[stats::complete.cases(mat), , drop = FALSE]
-  n <- nrow(mat); p <- ncol(mat)
-  if (n < 5L || p < 2L) {
-    return(list(skew = NA_real_, skew_p = NA_real_, kurt = NA_real_, kurt_p = NA_real_))
-  }
-  S <- stats::cov(mat) * (n - 1) / n
-  S_inv <- tryCatch(solve(S), error = function(e) MASS::ginv(S))
-  xc <- sweep(mat, 2L, colMeans(mat), "-")
-  D <- xc %*% S_inv %*% t(xc)
-  b1p <- sum(D^3) / (n^2)
-  b2p <- sum(diag(D)^2) / n
-  df_s <- p * (p + 1) * (p + 2) / 6
-  chi_s <- if (n < 20L) {
-    k <- ((p + 1) * (n + 1) * (n + 3)) / (n * ((n + 1) * (p + 1) - 6))
-    n * k * b1p / 6
-  } else {
-    n * b1p / 6
-  }
-  p_s <- stats::pchisq(chi_s, df = df_s, lower.tail = FALSE)
-  z_k <- (b2p - p * (p + 2)) / sqrt(8 * p * (p + 2) / n)
-  p_k <- 2 * stats::pnorm(abs(z_k), lower.tail = FALSE)
-  list(skew = b1p, skew_stat = chi_s, skew_p = p_s, kurt = b2p, kurt_stat = z_k, kurt_p = p_k)
+  jaspStatsNg::js_vovk_sellke_mpr(p)
 }
 
 # VIF / GVIF port matching car::vif / Classic .vif.default without pulling ggplot2.
@@ -494,7 +363,7 @@
     assign <- assign[-1L]
   }
   if (nrow(V) == 0L) return(NULL)
-  R <- stats::cov2cor(V)
+  R <- jaspStatsNg::js_cov2cor(V)
   detR <- det(R)
   if (!is.finite(detR) || detR <= 0) return(NULL)
   n_terms <- length(term_labels)
@@ -554,16 +423,13 @@
   for (c in cols) {
     v <- df_orig[[c]]
     if (is.numeric(v) || is.integer(v)) {
-      v <- v[!is.na(v)]
-      n <- length(v)
-      m <- if (n > 0L) mean(v) else NA_real_
-      s <- if (n > 1L) stats::sd(v) else NA_real_
-      se <- if (n > 1L) s / sqrt(n) else NA_real_
+      ms <- jaspStatsNg::js_safe_mean_and_std(v)
+      se <- if (ms$n > 1L) ms$sd / sqrt(ms$n) else NA_real_
       rows[[length(rows) + 1L]] <- list(
         var = .col_disp(data, c),
-        N = as.integer(n),
-        mean = m,
-        SD = s,
+        N = as.integer(ms$n),
+        mean = ms$mean,
+        SD = ms$sd,
         SE = se
       )
     }

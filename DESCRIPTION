@@ -21,6 +21,7 @@ Imports:
     jaspBayesNg,
     jaspGraphsNg,
     jaspNg,
+    jaspStatsNg,
     lmtest,
     logistf,
     MASS,
@@ -42,4 +43,5 @@ URL: https://github.com/RensDofferhoff/jaspRegressionNg
 Remotes:
     RensDofferhoff/jaspNg,
     RensDofferhoff/jaspGraphsNg,
-    RensDofferhoff/jaspBayesNg
+    RensDofferhoff/jaspBayesNg,
+    RensDofferhoff/jaspStatsNg
