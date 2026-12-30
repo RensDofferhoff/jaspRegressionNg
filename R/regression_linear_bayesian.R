@@ -1,7 +1,7 @@
 # Bayesian Linear Regression (BAS::bas.lm, Model Comparison, BMA/HPM/MPM, Plots)
 
 RegressionLinearBayesianOptions <- jaspNg::jasp_options(
-  model_terms = jaspNg::opt_list(default = list()),
+  model_terms = jaspNg::opt_terms(default = list(), include_nuisance = TRUE),
   dependent = jaspNg::opt_var(default = NULL),
   covariates = jaspNg::opt_vars(default = character(0), min_numeric_levels = 2L),
   weights = jaspNg::opt_var(default = NULL),
@@ -10,7 +10,7 @@ RegressionLinearBayesianOptions <- jaspNg::jasp_options(
   posterior_summary_plot = jaspNg::opt_bool(default = FALSE),
   posterior_summary_plot_without_intercept = jaspNg::opt_bool(default = FALSE),
   summary_type = jaspNg::opt_enum(c("best", "complex", "median", "averaged"), default = "averaged"),
-  posterior_summary_plot_ci_level = jaspNg::opt_number(default = 0.95, min = 0.0, max = 1.0),
+  posterior_summary_plot_ci_level = jaspNg::opt_ci(default = 0.95),
   bayes_factor_order = jaspNg::opt_enum(c("bestModelTop", "nullModelTop"), default = "bestModelTop"),
   models_shown = jaspNg::opt_enum(c("unlimited", "limited"), default = "limited"),
   num_models_shown = jaspNg::opt_int(default = 10L, min = 1L),

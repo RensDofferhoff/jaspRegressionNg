@@ -10,7 +10,7 @@ CorrelationOptions <- jaspNg::jasp_options(
   significance_report = jaspNg::opt_bool(default = TRUE),
   significance_flagged = jaspNg::opt_bool(default = FALSE),
   ci = jaspNg::opt_bool(default = FALSE),
-  ci_level = jaspNg::opt_number(default = 0.95, min = 0.0, max = 1.0),
+  ci_level = jaspNg::opt_ci(default = 0.95),
   ci_bootstrap = jaspNg::opt_bool(default = FALSE),
   ci_bootstrap_samples = jaspNg::opt_int(default = 1000L, min = 100L),
   vovk_sellke = jaspNg::opt_bool(default = FALSE),
@@ -22,9 +22,9 @@ CorrelationOptions <- jaspNg::jasp_options(
   scatter_plot_density = jaspNg::opt_bool(default = FALSE),
   scatter_plot_statistic = jaspNg::opt_bool(default = FALSE),
   scatter_plot_ci = jaspNg::opt_bool(default = FALSE),
-  scatter_plot_ci_level = jaspNg::opt_number(default = 0.95, min = 0.0, max = 1.0),
+  scatter_plot_ci_level = jaspNg::opt_ci(default = 0.95),
   scatter_plot_prediction_interval = jaspNg::opt_bool(default = FALSE),
-  scatter_plot_prediction_interval_level = jaspNg::opt_number(default = 0.95, min = 0.0, max = 1.0),
+  scatter_plot_prediction_interval_level = jaspNg::opt_ci(default = 0.95),
   heatmap_plot = jaspNg::opt_bool(default = FALSE),
   assumption_check_multivariate_shapiro = jaspNg::opt_bool(default = FALSE),
   assumption_check_multivariate_royston = jaspNg::opt_bool(default = FALSE),
@@ -388,10 +388,9 @@ Correlation <- jaspNg::jasp_analysis(
       }
       rows[[length(rows) + 1L]] <- row
     }
-    fns <- list()
-    if (isTRUE(opts$significance_flagged)) {
-      fns[[1L]] <- jaspNg::jasp_footnote("sig", "Significance levels (* p < .05, ** p < .01, *** p < .001) apply where p < alpha.")
-    }
+    fns <- if (isTRUE(opts$significance_flagged)) {
+      "Significance levels (* p < .05, ** p < .01, *** p < .001) apply where p < alpha."
+    } else NULL
     report$table("mainTable", tbl_title, columns = cols, rows = rows, footnotes = fns)
   }
 
@@ -569,12 +568,13 @@ Correlation <- jaspNg::jasp_analysis(
           grid_lbls <- paste0(disp_vars, " (Residuals)")
         }
       }
-      grid_sp <- .plot_correlation_matrix_grid(
-        df_num = grid_df,
-        var_labels = grid_lbls,
+      grid_sp <- jaspGraphsNg::jg_correlation_matrix_grid(
+        columns      = grid_df,
+        var_labels   = grid_lbls,
         show_density = isTRUE(opts$scatter_plot_density),
-        stat_mat = smat,
-        stat_prefix = r_sym[[m_first]]
+        stat_mat     = smat,
+        stat_prefix  = r_sym[[m_first]],
+        cell_size    = 145L
       )
       if (!is.null(grid_sp)) {
         report$plot("scatterPlot", "Correlation Matrix Plot", grid_sp, width = 480L, height = 440L)

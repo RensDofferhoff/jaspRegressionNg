@@ -682,7 +682,7 @@
         for (k in seq_along(tab)) {
           fd_rows[[length(fd_rows) + 1L]] <- list(
             Factor = if (k == 1L) fdisp else "",
-            Level = names(tab)[k],
+            Level = jaspNg::jasp_format_level(names(tab)[k]),
             N = as.integer(tab[[k]])
           )
         }

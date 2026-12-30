@@ -103,9 +103,9 @@
 .term_disp <- function(term_vars, o2d, sep = " * ") {
   term_vars <- as.character(term_vars)
   if (length(term_vars) == 2L && identical(term_vars[1L], term_vars[2L])) {
-    return(paste0(o2d[[term_vars[1L]]], "\u00b2"))
+    return(paste0(jaspNg::jasp_safe_lookup(o2d, term_vars[1L], default = term_vars[1L]), "\u00b2"))
   }
-  paste(unname(o2d[term_vars]), collapse = sep)
+  jaspNg::jasp_format_term(term_vars, data = o2d, sep = sep)
 }
 
 # Build a regression formula on safe aliases.
@@ -128,31 +128,16 @@
   stats::as.formula(f_str, env = env)
 }
 
-# Unwrap QML AssignedVariables / TypedValue wrapper objects: list(value=..., types=...).
-.unwrap_qml_val <- function(x) {
-  while (is.list(x) && !is.null(names(x)) && ("value" %in% names(x)) &&
-         any(c("types", "optionKey") %in% names(x))) {
-    x <- x[["value"]]
-  }
-  x
-}
-
 # Normalize a single QML term element (can be list(components=..., isNuisance=...),
 # QML list(value=..., types=...), character vector, or single string) into a character
 # vector of column names.
 .extract_term_components <- function(x) {
-  x <- .unwrap_qml_val(x)
+  x <- jaspNg::jasp_unwrap_qml(x)
   if (is.list(x) && "components" %in% names(x)) {
-    x <- .unwrap_qml_val(x$components)
+    x <- jaspNg::jasp_unwrap_qml(x$components)
   }
-  if (is.list(x)) {
-    parts <- unlist(lapply(x, function(el) {
-      u <- .unwrap_qml_val(el)
-      if (is.list(u)) unlist(lapply(u, .unwrap_qml_val), recursive = TRUE, use.names = FALSE)
-      else u
-    }), use.names = FALSE)
-    x <- parts
-  }
+  x <- jaspNg::jasp_unwrap_qml_recursive(x)
+  if (is.list(x)) x <- unlist(x, recursive = TRUE, use.names = FALSE)
   x <- as.character(x)
   x[!is.na(x) & nzchar(x)]
 }
@@ -166,13 +151,13 @@
                               nested = TRUE) {
   all_vars <- c(as.character(covariates), as.character(factors))
   all_vars <- unique(all_vars[nzchar(all_vars)])
-  model_terms_opt <- .unwrap_qml_val(model_terms_opt)
+  model_terms_opt <- jaspNg::jasp_unwrap_qml(model_terms_opt)
 
   blocks <- list()
   if (is.list(model_terms_opt) && length(model_terms_opt) > 0L) {
-    first_blk <- .unwrap_qml_val(model_terms_opt[[1L]])
+    first_blk <- jaspNg::jasp_unwrap_qml(model_terms_opt[[1L]])
     first_comps <- if (is.list(first_blk) && ("components" %in% names(first_blk))) {
-      .unwrap_qml_val(first_blk$components)
+      jaspNg::jasp_unwrap_qml(first_blk$components)
     } else {
       NULL
     }
@@ -184,8 +169,8 @@
        ("name" %in% names(first_blk)))
     if (is_block_list) {
       for (blk in model_terms_opt) {
-        blk <- .unwrap_qml_val(blk)
-        raw_terms <- .unwrap_qml_val(blk$components)
+        blk <- jaspNg::jasp_unwrap_qml(blk)
+        raw_terms <- jaspNg::jasp_unwrap_qml(blk$components)
         parsed <- list()
         if (length(raw_terms) > 0L) {
           for (t in raw_terms) {
@@ -245,22 +230,17 @@
                               factors = character(0)) {
   all_vars <- unique(c(as.character(covariates), as.character(factors)))
   all_vars <- all_vars[nzchar(all_vars)]
-  if (!is.list(model_terms_opt) || length(model_terms_opt) == 0L) {
-    return(list(
-      terms = lapply(all_vars, function(v) v),
-      nuisance = rep(FALSE, length(all_vars))
-    ))
-  }
-  terms <- list()
-  nuis <- logical(0)
-  for (el in model_terms_opt) {
-    comp <- .extract_term_components(el)
-    if (length(comp) > 0L) {
-      terms[[length(terms) + 1L]] <- comp
-      nuis <- c(nuis, is.list(el) && isTRUE(el$isNuisance))
-    }
-  }
-  list(terms = terms, nuisance = nuis)
+  parsed <- jaspNg::jasp_parse_model_terms(
+    model_terms_opt,
+    default_factors      = character(0),
+    default_covs         = all_vars,
+    include_interactions = FALSE,
+    include_nuisance     = TRUE
+  )
+  list(
+    terms    = lapply(parsed, `[[`, "components"),
+    nuisance = vapply(parsed, function(x) isTRUE(x$is_nuisance), logical(1L))
+  )
 }
 
 # Format fitted model coefficient names back to clean decoded display labels

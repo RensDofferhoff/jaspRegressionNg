@@ -286,3 +286,56 @@ test_that("Histogram binning uses jg_histogram_bin_edges pretty breaks and helpe
                                      log_prior_probs = c(-log(2), -log(2)))
   expect_equal(m_log$log_bf_incl[2L], 100.0, tolerance = 1e-12)
 })
+
+test_that("Consolidation: opt_ci percent normalization, jg_correlation_matrix_grid posterior panels, opt_pairs, opt_terms", {
+  set.seed(123)
+  n <- 35L
+  x1 <- stats::rnorm(n)
+  x2 <- 0.5 * x1 + stats::rnorm(n)
+  y  <- 1.2 + 0.6 * x1 - 0.3 * x2 + stats::rnorm(n, sd = 0.7)
+  df <- data.frame(y = y, x1 = x1, x2 = x2)
+
+  # 1. opt_ci accepts 0.90, 90, "90%", and QML list(value = 90) identically
+  r_dec <- jaspNg::jasp_test_run(Correlation, data = df, options = list(
+    variables = c("y", "x1"), pearson = TRUE, ci = TRUE, ciLevel = 0.90
+  ))
+  r_pct <- jaspNg::jasp_test_run(Correlation, data = df, options = list(
+    variables = c("y", "x1"), pearson = TRUE, ci = TRUE, ciLevel = "90%"
+  ))
+  r_env <- jaspNg::jasp_test_run(Correlation, data = df, options = list(
+    variables = c("y", "x1"), pearson = TRUE, ci = TRUE, ciLevel = list(value = 90)
+  ))
+  expect_equal(r_pct$table("mainTable")$rows[[1L]]$pearson_lower.ci,
+               r_dec$table("mainTable")$rows[[1L]]$pearson_lower.ci, tolerance = 1e-12)
+  expect_equal(r_env$table("mainTable")$rows[[1L]]$pearson_upper.ci,
+               r_dec$table("mainTable")$rows[[1L]]$pearson_upper.ci, tolerance = 1e-12)
+
+  # 2. CorrelationBayesian matrixPlot with matrixPlotPosterior = TRUE renders lower-triangle panels via jg_correlation_matrix_grid
+  r_cb <- jaspNg::jasp_test_run(CorrelationBayesian, data = df, options = list(
+    variables = c("y", "x1", "x2"), pearson = TRUE,
+    matrixPlot = TRUE, matrixPlotDensity = TRUE, matrixPlotPosterior = TRUE,
+    variablePairs = matrix(c("y", "x1"), nrow = 1L, ncol = 2L),
+    scatterPlot = TRUE, ci = TRUE, ciLevel = "90%"
+  ))
+  jaspNg::expect_valid_document(r_cb$document)
+  mp_spec <- r_cb$plot("matrixPlot")$spec
+  lower_cell <- mp_spec$vconcat[[2L]]$hconcat[[1L]]
+  expect_true(!is.null(lower_cell$layer) && length(lower_cell$layer) >= 1L)
+  expect_false(grepl("jasp_zoom", jaspNg::jasp_to_json(mp_spec), fixed = TRUE))
+  expect_true("scatterPair_1" %in% r_cb$node_ids)
+
+  # 3. opt_terms with data.frame input + isNuisance in RegressionLinearBayesian
+  terms_df <- data.frame(
+    components = I(list("x1", "x2")),
+    isNuisance = c(TRUE, FALSE)
+  )
+  r_blm <- jaspNg::jasp_test_run(RegressionLinearBayesian, data = df, options = list(
+    dependent = "y", covariates = c("x1", "x2"),
+    modelTerms = terms_df,
+    posteriorSummaryTable = TRUE,
+    posteriorSummaryPlotCiLevel = "90%"
+  ))
+  jaspNg::expect_valid_document(r_blm$document)
+  mc_models <- vapply(r_blm$table("modelComparisonTable")$rows, `[[`, character(1L), "Models")
+  expect_true(any(grepl("Null model \\(incl\\. nuisance\\)", mc_models)))
+})

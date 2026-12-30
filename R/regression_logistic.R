@@ -18,7 +18,7 @@ RegressionLogisticOptions <- jaspNg::jasp_options(
   coefficient_standardized = jaspNg::opt_bool(default = FALSE),
   odds_ratio = jaspNg::opt_bool(default = FALSE),
   coefficient_ci = jaspNg::opt_bool(default = FALSE),
-  coefficient_ci_level = jaspNg::opt_number(default = 0.95, min = 0.0, max = 1.0),
+  coefficient_ci_level = jaspNg::opt_ci(default = 0.95),
   coefficient_ci_as_odds_ratio = jaspNg::opt_bool(default = TRUE),
   robust_se = jaspNg::opt_bool(default = FALSE),
   vovk_sellke = jaspNg::opt_bool(default = FALSE),
@@ -32,7 +32,7 @@ RegressionLogisticOptions <- jaspNg::jasp_options(
   brier_score = jaspNg::opt_bool(default = FALSE),
   h_measure = jaspNg::opt_bool(default = FALSE),
   conditional_estimate_plot = jaspNg::opt_bool(default = FALSE),
-  conditional_estimate_plot_ci = jaspNg::opt_number(default = 0.95, min = 0.0, max = 1.0),
+  conditional_estimate_plot_ci = jaspNg::opt_ci(default = 0.95),
   conditional_estimate_plot_points = jaspNg::opt_bool(default = FALSE),
   residual_vs_fitted_plot = jaspNg::opt_bool(default = FALSE),
   residual_vs_predictor_plot = jaspNg::opt_bool(default = FALSE),
@@ -426,10 +426,10 @@ RegressionLogistic <- jaspNg::jasp_analysis(
         est_rows[[length(est_rows) + 1L]] <- row
       }
     }
-    est_fns <- list(jaspNg::jasp_footnote("lvl", paste0(dep_disp, " level '", dep_lvls[2L], "' coded as class 1.")))
+    est_fns <- paste0(dep_disp, " level '", dep_lvls[2L], "' coded as class 1.")
     if (isTRUE(opts$coefficient_standardized)) {
-      est_fns[[length(est_fns) + 1L]] <- jaspNg::jasp_footnote(
-        "std",
+      est_fns <- c(
+        est_fns,
         "Standardized estimates represent estimates where the continuous predictors are standardized (X-standardization)."
       )
     }
@@ -445,7 +445,7 @@ RegressionLogistic <- jaspNg::jasp_analysis(
       tab <- table(df[[fc]])
       fdisp <- .col_disp(data, fc)
       for (lv in names(tab)) {
-        fd_rows[[length(fd_rows) + 1L]] <- list(Factor = fdisp, Level = lv, N = as.integer(tab[[lv]]))
+        fd_rows[[length(fd_rows) + 1L]] <- list(Factor = fdisp, Level = jaspNg::jasp_format_level(lv), N = as.integer(tab[[lv]]))
       }
     }
     report$table("factorDescriptives", "Factor Descriptives", columns = list(

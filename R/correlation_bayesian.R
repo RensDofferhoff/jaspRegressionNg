@@ -11,14 +11,14 @@ CorrelationBayesianOptions <- jaspNg::jasp_options(
   sample_size = jaspNg::opt_bool(default = FALSE),
   posterior_median = jaspNg::opt_bool(default = FALSE),
   ci = jaspNg::opt_bool(default = FALSE),
-  ci_level = jaspNg::opt_number(default = 0.95, min = 0.0, max = 1.0),
+  ci_level = jaspNg::opt_ci(default = 0.95),
   linearity_test = jaspNg::opt_bool(default = FALSE),
   alternative = jaspNg::opt_enum(c("twoSided", "greater", "less"), default = "twoSided"),
   matrix_plot = jaspNg::opt_bool(default = FALSE),
   matrix_plot_density = jaspNg::opt_bool(default = FALSE),
   matrix_plot_posterior = jaspNg::opt_bool(default = FALSE),
   prior_width = jaspNg::opt_formula(default = 1.0, min = 0.003, max = 2.0),
-  variable_pairs = jaspNg::opt_list(default = list()),
+  variable_pairs = jaspNg::opt_pairs(default = list()),
   pairs_method = jaspNg::opt_enum(c("pearson", "spearman", "kendall"), default = "pearson"),
   scatter_plot = jaspNg::opt_bool(default = FALSE),
   scatter_plot_additional_info = jaspNg::opt_bool(default = FALSE),
@@ -529,7 +529,7 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
           jaspNg::jasp_col("bf_quad", paste0("Quadratic vs. Linear (", bf_lbl, ")"), type = "number")
         ),
         rows = lin_rows,
-        footnotes = list(jaspNg::jasp_footnote("lin", lin_fn_txt))
+        footnotes = lin_fn_txt
       )
     }
   }
@@ -561,7 +561,7 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
               med_m <- if (!is.null(sided_m) && is.finite(sided_m$posteriorMedian)) sided_m$posteriorMedian else pl_m$posteriorMedian
               lo_m <- if (!is.null(sided_m) && is.finite(sided_m$lowerCi)) sided_m$lowerCi else pl_m$lowerCi
               hi_m <- if (!is.null(sided_m) && is.finite(sided_m$upperCi)) sided_m$upperCi else pl_m$upperCi
-              lower_panels[[paste0(i, ":", j)]] <- jaspGraphsNg::jg_prior_and_posterior(
+              lower_panels[[sprintf("%d,%d", i, j)]] <- jaspGraphsNg::jg_prior_and_posterior(
                 x = pl_m$xDomain[keep_m],
                 prior_density = pl_m$priorLine[keep_m],
                 posterior_density = pl_m$posteriorLine[keep_m],
@@ -586,14 +586,13 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
         }
       }
     }
-    grid_mp <- .plot_correlation_matrix_grid(
-      df_num = df_mat,
-      var_labels = disp_vars,
-      show_density = isTRUE(opts$matrix_plot_density),
-      width_cell = 145L,
-      height_cell = 145L,
-      use_ranks = use_ranks_m,
-      lower_panels = lower_panels,
+    grid_mp <- jaspGraphsNg::jg_correlation_matrix_grid(
+      columns       = df_mat,
+      var_labels    = disp_vars,
+      show_density  = isTRUE(opts$matrix_plot_density),
+      cell_size     = 145L,
+      use_ranks     = use_ranks_m,
+      lower_panels  = lower_panels,
       scatter_upper = TRUE
     )
     if (!is.null(grid_mp)) report$plot("matrixPlot", "Correlation Matrix Plot", grid_mp, width = 480L, height = 440L)
@@ -605,7 +604,7 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
   if (any_pair_plot) {
     pair_items <- opts$variable_pairs
     if (length(pair_items) == 0L && p == 2L) {
-      pair_items <- list(list(vars[1L], vars[2L]))
+      pair_items <- list(c(vars[1L], vars[2L]))
     }
     use_ranks_pair <- !isTRUE(opts$pearson)
     for (pk in seq_along(pair_items)) {

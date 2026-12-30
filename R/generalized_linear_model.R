@@ -18,13 +18,13 @@ GeneralizedLinearModelOptions <- jaspNg::jasp_options(
     c("multinomialLogistic", "ordinalLogistic", "firthLogistic"),
     default = "multinomialLogistic"
   ),
-  model_terms = jaspNg::opt_list(default = list()),
+  model_terms = jaspNg::opt_terms(default = list(), include_nuisance = TRUE),
   intercept_term = jaspNg::opt_bool(default = TRUE),
   deviance_goodness_of_fit = jaspNg::opt_bool(default = FALSE),
   pearson_goodness_of_fit = jaspNg::opt_bool(default = FALSE),
   coefficient_estimate = jaspNg::opt_bool(default = TRUE),
   coefficient_ci = jaspNg::opt_bool(default = FALSE),
-  coefficient_ci_level = jaspNg::opt_number(default = 0.95, min = 0.0, max = 1.0),
+  coefficient_ci_level = jaspNg::opt_ci(default = 0.95),
   quantile_residual_outlier_table = jaspNg::opt_bool(default = FALSE),
   quantile_residual_outlier_table_top_n = jaspNg::opt_int(default = 3L, min = 1L),
   standardized_residual_outlier_table = jaspNg::opt_bool(default = FALSE),
@@ -35,7 +35,7 @@ GeneralizedLinearModelOptions <- jaspNg::jasp_options(
   vif = jaspNg::opt_bool(default = FALSE),
   marginal_means_vars = jaspNg::opt_vars(default = character(0)),
   marginal_means_ci = jaspNg::opt_bool(default = FALSE),
-  marginal_means_ci_width = jaspNg::opt_number(default = 0.95, min = 0.0, max = 1.0),
+  marginal_means_ci_width = jaspNg::opt_ci(default = 0.95),
   marginal_means_sd = jaspNg::opt_number(default = 1.0, min = 0.0),
   marginal_means_comparison = jaspNg::opt_bool(default = FALSE),
   marginal_means_comparison_with = jaspNg::opt_number(default = 0.0),
@@ -466,8 +466,8 @@ GeneralizedLinearModel <- jaspNg::jasp_analysis(
   # 1. Model Summary Table (ANOVA F-test for dispersion families + ddf column)
   uses_f <- isTRUE(fit_res$uses_f)
   sum_fns <- if (uses_f) {
-    list(jaspNg::jasp_footnote("f_df", "The F-test uses df and the residual df of H\u2081 as its degrees of freedom."))
-  } else list()
+    "The F-test uses df and the residual df of H\u2081 as its degrees of freedom."
+  } else NULL
   report$table("modelSummary", paste0("Model Summary - ", dep_disp), columns = list(
     jaspNg::jasp_col("mod", "Model", type = "string"),
     jaspNg::jasp_col("dev", "Deviance", type = "number"),
@@ -616,7 +616,7 @@ GeneralizedLinearModel <- jaspNg::jasp_analysis(
           lowerCI = sm[[em_res$lo_col]][r],
           upperCI = sm[[em_res$hi_col]][r]
         )
-        for (j in seq_along(em_res$emm_s)) row[[paste0("f", j)]] <- as.character(sm[[em_res$emm_s[j]]][r])
+        for (j in seq_along(em_res$emm_s)) row[[paste0("f", j)]] <- jaspNg::jasp_format_level(sm[[em_res$emm_s[j]]][r])
         if (isTRUE(opts$marginal_means_comparison) && !is.null(em_res$comp_res)) {
           row$stat <- em_res$comp_res[[em_res$stat_col]][r]
           row$p <- em_res$comp_res$p.value[r]
