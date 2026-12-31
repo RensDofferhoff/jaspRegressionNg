@@ -27,6 +27,35 @@
   )
 }
 
+.bas_glm_beta_prior <- function(prior_coef, n_obs, g_alpha = 3.0, cch_a = 0.5, cch_b = 2.0, cch_s = 0.0) {
+  switch(
+    prior_coef,
+    aic = BAS::aic.prior(),
+    bic = BAS::bic.prior(n_obs),
+    ebLocal = BAS::EB.local(),
+    gPrior = BAS::g.prior(as.numeric(g_alpha)),
+    cch = BAS::CCH(alpha = as.numeric(cch_a), beta = as.numeric(cch_b), s = as.numeric(cch_s)),
+    betaPrime = BAS::beta.prime(n_obs),
+    instrinsic = BAS::intrinsic(n_obs),
+    robust = BAS::robust(n_obs),
+    BAS::CCH(alpha = 0.5, beta = 2.0, s = 0.0)
+  )
+}
+
+.bas_prepare_formulas <- function(dep, parsed, amap) {
+  f_full_str <- paste(deparse(.build_safe_formula(dep, parsed$terms, amap$o2s, intercept = TRUE, env = baseenv())), collapse = " ")
+  nuis_terms <- parsed$terms[parsed$nuisance]
+  nuis_safe <- if (length(nuis_terms) > 0L) {
+    vapply(nuis_terms, .term_to_safe, character(1L), o2s = amap$o2s)
+  } else character(0)
+  list(
+    f_full_str = f_full_str,
+    nuis_safe = nuis_safe,
+    f_inc_str = if (length(nuis_safe) > 0L) paste("~", paste(nuis_safe, collapse = " + ")) else "~ 1",
+    n_preds = sum(!parsed$nuisance)
+  )
+}
+
 # Build n_models x n_vars binary matrix from BAS$which list without internal ::: calls.
 .bas_which_matrix <- function(bas_obj) {
   n_m <- length(bas_obj$which)
@@ -34,52 +63,32 @@
   mat <- matrix(0L, nrow = n_m, ncol = p)
   for (i in seq_len(n_m)) {
     idx <- bas_obj$which[[i]] + 1L
-    idx <- idx[idx >= 1L & idx <= p]
-    mat[i, idx] <- 1L
+    mat[i, idx[idx >= 1L & idx <= p]] <- 1L
   }
   colnames(mat) <- bas_obj$namesx
   mat
 }
 
-# Compute grouped term-level model prior weights over valid models (matching Classic & jaspbayes-rs).
+# Compute grouped term-level model prior weights over valid models via jaspBayesNg.
 .bas_term_model_priors <- function(which_mat, assign_v, nuis_term_idx, m_prior, opts_mp) {
   n_m <- nrow(which_mat)
-  all_groups <- sort(unique(assign_v[assign_v > 0L]))
-  free_groups <- setdiff(all_groups, nuis_term_idx)
+  free_groups <- setdiff(sort(unique(assign_v[assign_v > 0L])), nuis_term_idx)
   n_p <- length(free_groups)
   if (n_m == 0L) return(numeric(0))
   if (n_p == 0L) return(rep(1.0 / n_m, n_m))
-
   rep_cols <- vapply(free_groups, function(g) which(assign_v == g)[1L], integer(1L))
   k_vec <- rowSums(which_mat[, rep_cols, drop = FALSE] > 0L)
-
-  w <- switch(
-    m_prior,
-    uniform = rep(1.0, n_m),
-    betaBinomial = {
-      a <- as.numeric(opts_mp$beta_binomial_param_a)
-      b <- as.numeric(opts_mp$beta_binomial_param_b)
-      exp(lbeta(a + k_vec, b + n_p - k_vec) - lbeta(a, b))
-    },
-    wilson = {
-      a <- 1.0
-      b <- max(n_p, 1L) * as.numeric(opts_mp$wilson_param_lambda)
-      exp(lbeta(a + k_vec, b + n_p - k_vec) - lbeta(a, b))
-    },
-    castillo = {
-      a <- 1.0
-      b <- max(n_p, 1L) ^ as.numeric(opts_mp$castillo_param_u)
-      exp(lbeta(a + k_vec, b + n_p - k_vec) - lbeta(a, b))
-    },
-    bernoulli = {
-      pi0 <- as.numeric(opts_mp$bernoulli_param)
-      (pi0 ^ k_vec) * ((1.0 - pi0) ^ (n_p - k_vec))
-    },
-    exp(lbeta(1.0 + k_vec, 1.0 + n_p - k_vec) - lbeta(1.0, 1.0))
+  mp <- if (is.list(opts_mp)) opts_mp else list()
+  jaspBayesNg::jb_compute_model_prior_weights(
+    n_terms_per_model = k_vec,
+    p_tested = n_p,
+    model_prior = m_prior,
+    alpha = as.numeric(mp$beta_binomial_param_a %||% 1.0),
+    beta = as.numeric(mp$beta_binomial_param_b %||% 1.0),
+    lambda = as.numeric(mp$wilson_param_lambda %||% 1.0),
+    u = as.numeric(mp$castillo_param_u %||% 1.0),
+    p_bernoulli = as.numeric(mp$bernoulli_param %||% 0.5)
   )
-  w[!is.finite(w) | w < 0] <- 0.0
-  s_w <- sum(w)
-  if (s_w > 0) w / s_w else rep(1.0 / n_m, n_m)
 }
 
 # Exact analytical marginal prior inclusion vector for incomplete/MCMC BAS searches (no grouping).
@@ -90,11 +99,11 @@
   p_marg <- jaspBayesNg::jb_exact_marginal_prior_incl(
     p_tested = p_free,
     model_prior = m_prior,
-    alpha = if (!is.null(mp$beta_binomial_param_a)) as.numeric(mp$beta_binomial_param_a) else 1.0,
-    beta = if (!is.null(mp$beta_binomial_param_b)) as.numeric(mp$beta_binomial_param_b) else 1.0,
-    lambda = if (!is.null(mp$wilson_param_lambda)) as.numeric(mp$wilson_param_lambda) else 1.0,
-    u = if (!is.null(mp$castillo_param_u)) as.numeric(mp$castillo_param_u) else 1.0,
-    p_bernoulli = if (!is.null(mp$bernoulli_param)) as.numeric(mp$bernoulli_param) else 0.5
+    alpha = as.numeric(mp$beta_binomial_param_a %||% 1.0),
+    beta = as.numeric(mp$beta_binomial_param_b %||% 1.0),
+    lambda = as.numeric(mp$wilson_param_lambda %||% 1.0),
+    u = as.numeric(mp$castillo_param_u %||% 1.0),
+    p_bernoulli = as.numeric(mp$bernoulli_param %||% 0.5)
   )
   if (!is.finite(p_marg)) return(NULL)
   out <- rep(p_marg, length(nuis_cols))
@@ -110,40 +119,29 @@
   assign_v <- as.integer(attr(X, "assign"))
   term_labels <- attr(stats::terms(f_full), "term.labels")
 
-  # Fall back gracefully if column count ever differs
   if (length(assign_v) != ncol(which_mat)) {
     assign_v <- c(0L, seq_len(ncol(which_mat) - 1L))
     term_labels <- bas_obj$namesx[-1L]
   }
 
-  # Identify term groups (multi-column factors / factor interactions) and parent terms for interactions
   n_terms <- length(term_labels)
   grp_cols <- lapply(seq_len(n_terms), function(g) which(assign_v == g))
   term_parts <- lapply(term_labels, function(tl) strsplit(tl, ":", fixed = TRUE)[[1L]])
   parent_groups <- lapply(seq_len(n_terms), function(g) {
     pts <- term_parts[[g]]
     if (length(pts) <= 1L) return(integer(0))
-    pa <- integer(0)
-    for (h in seq_len(n_terms)) {
-      if (h != g && length(term_parts[[h]]) < length(pts) && all(term_parts[[h]] %in% pts)) {
-        pa <- c(pa, h)
-      }
-    }
-    pa
+    which(vapply(seq_len(n_terms), function(h) {
+      h != g && length(term_parts[[h]]) < length(pts) && all(term_parts[[h]] %in% pts)
+    }, logical(1L)))
   })
 
   has_grouping <- any(lengths(grp_cols) > 1L) || any(lengths(parent_groups) > 0L)
   if (has_grouping && nrow(which_mat) > 1L) {
     keep <- apply(which_mat, 1L, function(row) {
-      # 1. All sibling columns of every multi-column term must be included/excluded together
       for (g in seq_len(n_terms)) {
         cols <- grp_cols[[g]]
-        if (length(cols) > 1L) {
-          v <- row[cols]
-          if (any(v != v[1L])) return(FALSE)
-        }
+        if (length(cols) > 1L && any(row[cols] != row[cols[1L]])) return(FALSE)
       }
-      # 2. Strong marginal heredity: any included interaction must include all its parent terms
       for (g in seq_len(n_terms)) {
         pa <- parent_groups[[g]]
         if (length(pa) > 0L && length(grp_cols[[g]]) > 0L && row[grp_cols[[g]][1L]] > 0L) {
@@ -156,16 +154,8 @@
     })
     if (any(keep) && !all(keep)) {
       n_before <- length(keep)
-      bas_obj$which <- bas_obj$which[keep]
-      bas_obj$logmarg <- bas_obj$logmarg[keep]
-      bas_obj$shrinkage <- bas_obj$shrinkage[keep]
-      bas_obj$mle <- bas_obj$mle[keep]
-      bas_obj$mle.se <- bas_obj$mle.se[keep]
-      bas_obj$mse <- bas_obj$mse[keep]
-      bas_obj$size <- bas_obj$size[keep]
-      bas_obj$R2 <- bas_obj$R2[keep]
-      bas_obj$df <- bas_obj$df[keep]
-      for (fld in c("intercept", "Q", "deviance", "sampleprobs", "freq", "ols", "ols.se")) {
+      for (fld in c("which", "logmarg", "shrinkage", "mle", "mle.se", "mse", "size", "R2", "df",
+                    "intercept", "Q", "deviance", "sampleprobs", "freq", "ols", "ols.se")) {
         if (!is.null(bas_obj[[fld]]) && length(bas_obj[[fld]]) == n_before) {
           bas_obj[[fld]] <- bas_obj[[fld]][keep]
         }
@@ -179,7 +169,6 @@
   nuis_cols <- c(TRUE, assign_v[-1L] %in% nuis_term_idx)
   p_free <- sum(!nuis_cols)
 
-  # Compute term-level prior probabilities and detect incomplete (MCMC / truncated) BAS searches
   exact_prior_incl <- NULL
   if (has_grouping) {
     pr_p <- .bas_term_model_priors(which_mat, assign_v, nuis_term_idx, m_prior, opts_mp)
@@ -191,9 +180,7 @@
       nrow(which_mat) < (2 ^ p_free) ||
       (raw_pr_valid && sum(raw_pr) < 1.0 - 1e-6 && sum(nuis_cols) <= 1L)
     )
-    if (is_incomplete) {
-      exact_prior_incl <- .bas_exact_prior_incl(nuis_cols, m_prior, opts_mp)
-    }
+    if (is_incomplete) exact_prior_incl <- .bas_exact_prior_incl(nuis_cols, m_prior, opts_mp)
     if (!raw_pr_valid) {
       pr_p <- .bas_term_model_priors(which_mat, assign_v, nuis_term_idx, m_prior, opts_mp)
     } else if (sum(raw_pr) > 1 + 1e-6 || any(raw_pr > 1) || abs(sum(raw_pr) - 1) > 1e-9) {
@@ -213,23 +200,22 @@
     log_bf_m <- if (nrow(which_mat) <= 1L) rep(0.0, nrow(which_mat)) else mp_res$log_bf_m
   } else {
     pr_p[!is.finite(pr_p) | pr_p < 0] <- 0.0
-    if (sum(pr_p) > 0) pr_p <- pr_p / sum(pr_p) else pr_p <- rep(1.0 / nrow(which_mat), nrow(which_mat))
-    if (!is.null(bas_obj$postprobs.RN) && length(bas_obj$postprobs.RN) == nrow(which_mat) &&
-        all(is.finite(bas_obj$postprobs.RN)) && sum(bas_obj$postprobs.RN) > 0) {
-      po_p <- as.numeric(bas_obj$postprobs.RN)
-      po_p <- po_p / sum(po_p)
+    pr_p <- if (sum(pr_p) > 0) pr_p / sum(pr_p) else rep(1.0 / nrow(which_mat), nrow(which_mat))
+    po_src <- if (!is.null(bas_obj$postprobs.RN) && length(bas_obj$postprobs.RN) == nrow(which_mat) &&
+                  all(is.finite(bas_obj$postprobs.RN)) && sum(bas_obj$postprobs.RN) > 0) {
+      as.numeric(bas_obj$postprobs.RN)
     } else {
-      po_p <- as.numeric(bas_obj$postprobs)
-      po_p[!is.finite(po_p) | po_p < 0] <- 0.0
-      if (sum(po_p) > 0) po_p <- po_p / sum(po_p) else po_p <- pr_p
+      as.numeric(bas_obj$postprobs)
     }
+    po_src[!is.finite(po_src) | po_src < 0] <- 0.0
+    po_p <- if (sum(po_src) > 0) po_src / sum(po_src) else pr_p
     log_pr_p <- log(pmax(pr_p, 0.0))
     log_po_p <- log(pmax(po_p, 0.0))
-    if (nrow(which_mat) <= 1L) {
-      log_bf_m <- rep(0.0, nrow(which_mat))
+    log_bf_m <- if (nrow(which_mat) <= 1L) {
+      rep(0.0, nrow(which_mat))
     } else {
       log_ev <- ifelse(is.finite(log_po_p) & is.finite(log_pr_p), log_po_p - log_pr_p, -Inf)
-      log_bf_m <- jaspBayesNg::jb_compute_model_posteriors(log_ev, pr_p)$log_bf_m
+      jaspBayesNg::jb_compute_model_posteriors(log_ev, pr_p)$log_bf_m
     }
   }
 
@@ -244,9 +230,6 @@
   bas_obj$postprobs.RN <- po_p
   bas_obj$probne0 <- probne0
 
-  # Column grouping vector for matched-model inclusion BFs (assign_v + 1 so intercept is group 1)
-  col_groups <- assign_v + 1L
-
   list(
     bas_obj = bas_obj,
     which_mat = which_mat,
@@ -257,8 +240,29 @@
     log_bf_m = log_bf_m,
     exact_prior_incl = exact_prior_incl,
     nuis_flags = nuis_cols,
-    col_groups = col_groups
+    col_groups = assign_v + 1L
   )
+}
+
+# Execute BAS::bas.lm / BAS::bas.glm under sandbox guards, filter heredity/groups, and strip env.
+.bas_run_and_filter <- function(fit_fn, bas_args, f_full, safe_df, nuis_safe, m_prior,
+                                opts_mp, meth_str, seed_val, refit_spec, extra = list()) {
+  run_fit <- function() {
+    jaspNg::jasp_with_sandbox_guards(do.call(fit_fn, bas_args), single_core = TRUE, null_device = TRUE)
+  }
+  bas_obj <- if (!is.null(seed_val)) {
+    jaspNg::jasp_with_seed(as.integer(seed_val), run_fit())
+  } else if (identical(meth_str, "BAS")) {
+    jaspNg::jasp_with_seed(1L, run_fit())
+  } else {
+    run_fit()
+  }
+  filt <- .bas_filter_heredity_and_groups(
+    bas_obj = bas_obj, f_full = f_full, safe_df = safe_df,
+    nuis_safe = nuis_safe, m_prior = m_prior, opts_mp = opts_mp
+  )
+  filt$bas_obj <- jaspNg::jasp_strip_model_env(filt$bas_obj)
+  c(filt, list(refit_spec = refit_spec), extra)
 }
 
 # Refit a single exact model mask (used only if MPM was not visited in MCMC/truncated BAS).
@@ -270,52 +274,24 @@
   f_inc <- stats::as.formula(refit_spec$inc_str, env = fit_env)
   mp <- .bas_model_prior(refit_spec$m_prior, refit_spec$n_preds, refit_spec$opts_mp)
 
-  if (isTRUE(refit_spec$is_logistic)) {
-    n_obs <- nrow(refit_spec$safe_df)
-    beta_prior <- switch(
-      refit_spec$prior_coef,
-      aic = BAS::aic.prior(),
-      bic = BAS::bic.prior(n_obs),
-      ebLocal = BAS::EB.local(),
-      gPrior = BAS::g.prior(as.numeric(refit_spec$g_alpha)),
-      cch = BAS::CCH(alpha = as.numeric(refit_spec$cch_a), beta = as.numeric(refit_spec$cch_b), s = as.numeric(refit_spec$cch_s)),
-      betaPrime = BAS::beta.prime(n_obs),
-      instrinsic = BAS::intrinsic(n_obs),
-      robust = BAS::robust(n_obs),
-      BAS::CCH(alpha = 0.5, beta = 2.0, s = 0.0)
-    )
-    args_g <- list(
-      formula = f_full,
-      data = refit_spec$safe_df,
-      family = stats::binomial(),
-      betaprior = beta_prior,
-      modelprior = mp,
-      method = "BAS",
-      n.models = 1L,
-      bestmodel = as.integer(mpm_mask),
-      update = NULL,
-      renormalize = TRUE,
-      include.always = f_inc
-    )
-    if (!is.null(refit_spec$w_vec)) args_g$weights <- refit_spec$w_vec
-    do.call(BAS::bas.glm, args_g)
-  } else {
-    args_l <- list(
-      formula = f_full,
-      data = refit_spec$safe_df,
-      prior = refit_spec$prior_str,
-      alpha = refit_spec$alpha_val,
-      modelprior = mp,
-      method = "BAS",
-      n.models = 1L,
-      bestmodel = as.integer(mpm_mask),
-      update = NULL,
-      renormalize = TRUE,
-      include.always = f_inc
-    )
-    if (!is.null(refit_spec$w_vec)) args_l$weights <- refit_spec$w_vec
-    do.call(BAS::bas.lm, args_l)
-  }
+  common_args <- list(
+    formula = f_full, data = refit_spec$safe_df, modelprior = mp,
+    method = "BAS", n.models = 1L, bestmodel = as.integer(mpm_mask),
+    update = NULL, renormalize = TRUE, include.always = f_inc
+  )
+  if (!is.null(refit_spec$w_vec)) common_args$weights <- refit_spec$w_vec
+
+  jaspNg::jasp_with_sandbox_guards({
+    if (isTRUE(refit_spec$is_logistic)) {
+      beta_prior <- .bas_glm_beta_prior(
+        refit_spec$prior_coef, nrow(refit_spec$safe_df),
+        refit_spec$g_alpha, refit_spec$cch_a, refit_spec$cch_b, refit_spec$cch_s
+      )
+      do.call(BAS::bas.glm, c(common_args, list(family = stats::binomial(), betaprior = beta_prior)))
+    } else {
+      do.call(BAS::bas.lm, c(common_args, list(prior = refit_spec$prior_str, alpha = refit_spec$alpha_val)))
+    }
+  }, single_core = TRUE, null_device = TRUE)
 }
 
 # Posterior summary + credible interval computation (toggles ci_level, summary_type, effects_type without re-running BAS).
@@ -323,7 +299,6 @@
 .bas_summary_impl <- function(
     bas_obj, which_mat, summary_type, ci_level, n_sim = NULL, seed_val = NULL, refit_spec = NULL) {
   coef_bma <- stats::coef(bas_obj, estimator = "BMA")
-  # BAS:::coef.bas sorts conditionalmeans/conditionalsd/df by order(-bas_obj$postprobs)
   topm <- order(-as.numeric(bas_obj$postprobs))
 
   extract_single_row <- function(m_idx) {
@@ -337,18 +312,11 @@
       as.numeric(bas_obj$n - bas_obj$size[m_idx])
     }
     crit <- if (is.finite(df_m) && df_m > 0) stats::qt((1 + ci_level) / 2, df_m) else stats::qnorm((1 + ci_level) / 2)
-    ci_mat <- unname(cbind(means - crit * sds, means + crit * sds, means))
-    list(means = means, sds = sds, ci_mat = ci_mat, coef_bma = coef_bma)
+    list(means = means, sds = sds, ci_mat = unname(cbind(means - crit * sds, means + crit * sds, means)), coef_bma = coef_bma)
   }
 
-  if (summary_type == "complex") {
-    m_idx <- which.max(bas_obj$size)
-    return(extract_single_row(m_idx))
-  }
-  if (summary_type == "best") {
-    m_idx <- which.max(as.numeric(bas_obj$postprobs))
-    return(extract_single_row(m_idx))
-  }
+  if (summary_type == "complex") return(extract_single_row(which.max(bas_obj$size)))
+  if (summary_type == "best") return(extract_single_row(which.max(as.numeric(bas_obj$postprobs))))
   if (summary_type == "median") {
     probne0 <- as.numeric(bas_obj$probne0)
     if (length(probne0) != ncol(which_mat) || any(!is.finite(probne0))) {
@@ -360,45 +328,35 @@
     mpm_mask <- as.integer(is.finite(probne0) & probne0 > 0.5)
     mpm_mask[1L] <- 1L
     m_idx <- which(apply(which_mat, 1L, function(r) all(as.integer(r) == mpm_mask)))[1L]
-    if (!is.na(m_idx)) {
-      return(extract_single_row(m_idx))
-    }
-    # MPM was not among visited models (e.g., MCMC/truncated BAS): refit exact single MPM model safely
+    if (!is.na(m_idx)) return(extract_single_row(m_idx))
     if (!is.null(refit_spec) && sum(mpm_mask) > 1L) {
       mpm_fit <- tryCatch(.bas_refit_single_model(mpm_mask, refit_spec), error = function(e) NULL)
       if (!is.null(mpm_fit)) {
         cm_mpm <- stats::coef(mpm_fit, estimator = "BMA")
-        means <- as.numeric(cm_mpm$postmean)
-        sds <- as.numeric(cm_mpm$postsd)
+        means <- as.numeric(cm_mpm$postmean); sds <- as.numeric(cm_mpm$postsd)
         df_m <- if (!is.null(cm_mpm$df) && length(cm_mpm$df) >= 1L) as.numeric(cm_mpm$df[1L]) else as.numeric(mpm_fit$n - sum(mpm_mask))
         crit <- if (is.finite(df_m) && df_m > 0) stats::qt((1 + ci_level) / 2, df_m) else stats::qnorm((1 + ci_level) / 2)
-        ci_mat <- unname(cbind(means - crit * sds, means + crit * sds, means))
-        return(list(means = means, sds = sds, ci_mat = ci_mat, coef_bma = coef_bma))
+        return(list(means = means, sds = sds, ci_mat = unname(cbind(means - crit * sds, means + crit * sds, means)), coef_bma = coef_bma))
       }
     }
-    # Final fallback: highest probability model
     return(extract_single_row(which.max(as.numeric(bas_obj$postprobs))))
   }
 
-  # Averaged (BMA)
   run_ci <- function() {
     tryCatch(
-      stats::confint(coef_bma, parm = seq_len(coef_bma$n.vars), level = ci_level, nsim = n_sim),
+      jaspNg::jasp_with_sandbox_guards(
+        stats::confint(coef_bma, parm = seq_len(coef_bma$n.vars), level = ci_level, nsim = n_sim),
+        single_core = FALSE, null_device = FALSE, quiet = TRUE, suppress_warnings = TRUE
+      ),
       error = function(e) {
         z <- stats::qnorm((1 + ci_level) / 2)
-        cbind(coef_bma$postmean - z * coef_bma$postsd,
-              coef_bma$postmean + z * coef_bma$postsd,
-              coef_bma$postmean)
+        cbind(coef_bma$postmean - z * coef_bma$postsd, coef_bma$postmean + z * coef_bma$postsd, coef_bma$postmean)
       }
     )
   }
   ci_mat <- jaspNg::jasp_with_optional_seed(!is.null(seed_val), seed_val, run_ci())
-  list(
-    means = as.numeric(coef_bma$postmean),
-    sds = as.numeric(coef_bma$postsd),
-    ci_mat = unname(as.matrix(ci_mat)),
-    coef_bma = coef_bma
-  )
+  list(means = as.numeric(coef_bma$postmean), sds = as.numeric(coef_bma$postsd),
+       ci_mat = unname(as.matrix(ci_mat)), coef_bma = coef_bma)
 }
 
 .bas_summary_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(
@@ -439,34 +397,26 @@
   log_prior_probs <- if (!is.null(bas_res$log_prior_probs)) as.numeric(bas_res$log_prior_probs) else log(pmax(prior_probs, 0.0))
   log_post_probs <- if (!is.null(bas_res$log_post_probs)) as.numeric(bas_res$log_post_probs) else log(pmax(post_probs, 0.0))
   coef_names <- bas_obj$namesx
-  disp_names <- .format_coef_labels(coef_names, amap$s2d, amap$safe_df, style = "paren")
+  disp_names <- .format_coef_labels(coef_names, amap$s2d, amap$safe_df, style = "paren",
+                                    s2o = amap$s2o, data = amap$data)
   dep_disp <- .col_disp(data, dep)
-
-  # Identify nuisance predictors (always included)
   nuis_flags <- bas_res$nuis_flags
-  # Model labels in Model Comparison table
   n_models <- length(post_probs)
+  has_nuis <- length(nuis_flags) > 1L && any(nuis_flags[-1L])
+
   model_labels <- vapply(seq_len(n_models), function(m) {
     inc <- which(which_mat[m, ] > 0L)
-    # Drop intercept (index 1) and nuisance terms from non-null label
     inc_nonint <- inc[inc > 1L]
-    if (length(nuis_flags) == length(coef_names)) {
-      inc_non_nuis <- inc_nonint[!nuis_flags[inc_nonint]]
-    } else {
-      inc_non_nuis <- inc_nonint
-    }
+    inc_non_nuis <- if (length(nuis_flags) == length(coef_names)) inc_nonint[!nuis_flags[inc_nonint]] else inc_nonint
     if (length(inc_non_nuis) == 0L) {
-      has_nuis <- length(nuis_flags) > 1L && any(nuis_flags[-1L])
       if (has_nuis) "Null model (incl. nuisance)" else "Null model"
     } else {
       paste(disp_names[inc_non_nuis], collapse = " + ")
     }
   }, character(1L))
 
-  # Posterior odds & Bayes Factors vs reference model (Best or Null)
   ord <- order(log_post_probs, decreasing = TRUE)
   if (opts$bayes_factor_order == "nullModelTop") {
-    # Locate null model index (smallest model size)
     null_idx <- which.min(bas_obj$size)
     ord <- c(null_idx, setdiff(ord, null_idx))
     ref_idx <- null_idx
@@ -474,47 +424,44 @@
     ref_idx <- ord[1L]
   }
 
-  # Compute model BFs directly on log marginal likelihood scale (avoids underflow & MCMC count distortion)
   log_marg <- as.numeric(bas_obj$logmarg)
   has_lm <- length(log_marg) == n_models && all(is.finite(log_marg))
-  log_bf_ref <- if (has_lm) {
-    log_marg - log_marg[ref_idx]
+  log_ev <- if (has_lm) {
+    log_marg
   } else {
-    log_ev_fb <- ifelse(is.finite(log_post_probs) & is.finite(log_prior_probs),
-                        log_post_probs - log_prior_probs, -Inf)
-    log_ev_fb - log_ev_fb[ref_idx]
+    ifelse(is.finite(log_post_probs) & is.finite(log_prior_probs), log_post_probs - log_prior_probs, -Inf)
   }
-  # Cancellation-free log-space model odds BF_M
-  if (n_models <= 1L) {
-    bf_m <- rep(1.0, n_models)
+  log_bf_ref <- log_ev - log_ev[ref_idx]
+  bf_m <- if (n_models <= 1L) {
+    rep(1.0, n_models)
   } else if (!is.null(bas_res$log_bf_m) && length(bas_res$log_bf_m) == n_models) {
-    bf_m <- jaspBayesNg::jb_safe_exp(bas_res$log_bf_m)
+    jaspBayesNg::jb_safe_exp(bas_res$log_bf_m)
   } else {
-    log_ev_m <- if (has_lm) log_marg else ifelse(is.finite(log_post_probs) & is.finite(log_prior_probs),
-                                                 log_post_probs - log_prior_probs, -Inf)
-    bf_m <- jaspBayesNg::jb_compute_model_posteriors(log_ev_m, prior_probs)$bf_m
+    jaspBayesNg::jb_compute_model_posteriors(log_ev, prior_probs)$bf_m
   }
 
   shown_idx <- if (opts$models_shown == "limited") {
     ord[seq_len(min(length(ord), max(as.integer(opts$num_models_shown), 1L)))]
-  } else {
-    ord
-  }
+  } else ord
 
   bf_lbl <- jaspBayesNg::jb_bf_header(opts$bayes_factor_type)
   bf_incl_lbl <- jaspBayesNg::jb_bf_incl_header(opts$bayes_factor_type)
 
   # 1. Model Comparison Table
-  mc_rows <- lapply(shown_idx, function(m) {
-    list(
-      Models = model_labels[m],
-      priorProbModel = prior_probs[m],
-      postProbModel = post_probs[m],
-      BFM = bf_m[m],
-      BF = jaspBayesNg::jb_recode_bf(NA_real_, opts$bayes_factor_type, log_bf10 = log_bf_ref[m]),
-      R2 = if (!is.null(bas_obj$R2) && length(bas_obj$R2) >= m) bas_obj$R2[m] else NA_real_
-    )
-  })
+  r2_vals <- if (!is.null(bas_obj$R2) && length(bas_obj$R2) >= max(shown_idx)) {
+    as.numeric(bas_obj$R2[shown_idx])
+  } else {
+    vapply(shown_idx, function(m) if (!is.null(bas_obj$R2) && length(bas_obj$R2) >= m) as.numeric(bas_obj$R2[m]) else NA_real_, numeric(1L))
+  }
+  mc_df <- data.frame(
+    Models = model_labels[shown_idx],
+    priorProbModel = prior_probs[shown_idx],
+    postProbModel = post_probs[shown_idx],
+    BFM = bf_m[shown_idx],
+    BF = jaspBayesNg::jb_recode_bf(NA_real_, opts$bayes_factor_type, log_bf10 = log_bf_ref[shown_idx]),
+    R2 = r2_vals,
+    stringsAsFactors = FALSE
+  )
   report$table("modelComparisonTable", paste0("Model Comparison - ", dep_disp), columns = list(
     jaspNg::jasp_col("Models", "Models", type = "string"),
     jaspNg::jasp_col("priorProbModel", "P(M)", type = "number"),
@@ -522,7 +469,7 @@
     jaspNg::jasp_col("BFM", "BF\u2098", type = "number"),
     jaspNg::jasp_col("BF", bf_lbl, type = "number"),
     jaspNg::jasp_col("R2", "R\u00b2", type = "number")
-  ), rows = mc_rows)
+  ), rows = mc_df)
 
   # 2. Posterior Summaries of Coefficients Table (gated on consumers)
   need_sum <- isTRUE(opts$posterior_summary_table) ||
@@ -532,28 +479,20 @@
     if (identical(opts$summary_type, "averaged")) {
       if (isTRUE(opts$set_seed)) {
         .bas_summary_bma_step(
-          bas_obj = bas_obj,
-          which_mat = which_mat,
+          bas_obj = bas_obj, which_mat = which_mat,
           ci_level = opts$posterior_summary_plot_ci_level,
-          n_sim = as.integer(opts$numerical_accuracy),
-          seed_val = as.integer(opts$seed)
+          n_sim = as.integer(opts$numerical_accuracy), seed_val = as.integer(opts$seed)
         )
       } else {
         .bas_summary_impl(
-          bas_obj = bas_obj,
-          which_mat = which_mat,
-          summary_type = "averaged",
+          bas_obj = bas_obj, which_mat = which_mat, summary_type = "averaged",
           ci_level = opts$posterior_summary_plot_ci_level,
-          n_sim = as.integer(opts$numerical_accuracy),
-          seed_val = NULL,
-          refit_spec = NULL
+          n_sim = as.integer(opts$numerical_accuracy), seed_val = NULL, refit_spec = NULL
         )
       }
     } else {
       .bas_summary_step(
-        bas_obj = bas_obj,
-        which_mat = which_mat,
-        summary_type = opts$summary_type,
+        bas_obj = bas_obj, which_mat = which_mat, summary_type = opts$summary_type,
         ci_level = opts$posterior_summary_plot_ci_level,
         refit_spec = if (identical(opts$summary_type, "median")) bas_res$refit_spec else NULL
       )
@@ -563,45 +502,29 @@
   inc_res <- if (need_sum || isTRUE(opts$inclusion_probabilities_plot)) {
     if (opts$effects_type == "matchedModels") {
       .matched_inclusion_bfs(
-        post_probs = post_probs,
-        prior_probs = prior_probs,
-        which_mat = which_mat,
-        term_names = coef_names,
-        col_groups = bas_res$col_groups,
-        log_post_probs = log_post_probs,
-        log_prior_probs = log_prior_probs
+        post_probs = post_probs, prior_probs = prior_probs, which_mat = which_mat,
+        term_names = coef_names, col_groups = bas_res$col_groups,
+        log_post_probs = log_post_probs, log_prior_probs = log_prior_probs
       )
     } else {
-      # Log-space all-models inclusion BFs (zero 1 - p cancellation; exact marginal prior under MCMC/truncated search)
       res_all <- jaspBayesNg::jb_inclusion_bfs(
-        which_mat = which_mat,
-        log_post_probs = log_post_probs,
-        log_prior_probs = log_prior_probs,
-        forced_mask = bas_res$nuis_flags,
+        which_mat = which_mat, log_post_probs = log_post_probs,
+        log_prior_probs = log_prior_probs, forced_mask = bas_res$nuis_flags,
         exact_prior_incl = bas_res$exact_prior_incl
       )
-      # Under incomplete/MCMC searches, preserve exact analytical P(incl) even if a non-forced
-      # predictor happened to be included in all or none of the visited models.
       if (!is.null(bas_res$exact_prior_incl) && length(bas_res$exact_prior_incl) == ncol(which_mat)) {
         for (j in seq_len(ncol(which_mat))) {
           if (length(nuis_flags) >= j && isTRUE(nuis_flags[j])) next
           pr_j <- as.numeric(bas_res$exact_prior_incl[j])
           if (!is.finite(pr_j) || pr_j <= 0.0 || pr_j >= 1.0) next
           col_j <- which_mat[, j] > 0L
-          if (all(col_j)) {
+          if (all(col_j) || !any(col_j)) {
             res_all$p_incl_prior[j] <- pr_j
             res_all$p_excl_prior[j] <- 1.0 - pr_j
-            res_all$p_incl[j] <- 1.0
-            res_all$p_excl[j] <- 0.0
-            res_all$log_bf_incl[j] <- Inf
-            res_all$bf_incl[j] <- Inf
-          } else if (!any(col_j)) {
-            res_all$p_incl_prior[j] <- pr_j
-            res_all$p_excl_prior[j] <- 1.0 - pr_j
-            res_all$p_incl[j] <- 0.0
-            res_all$p_excl[j] <- 1.0
-            res_all$log_bf_incl[j] <- -Inf
-            res_all$bf_incl[j] <- 0.0
+            res_all$p_incl[j] <- if (all(col_j)) 1.0 else 0.0
+            res_all$p_excl[j] <- if (all(col_j)) 0.0 else 1.0
+            res_all$log_bf_incl[j] <- if (all(col_j)) Inf else -Inf
+            res_all$bf_incl[j] <- if (all(col_j)) Inf else 0.0
           }
         }
       }
@@ -609,24 +532,21 @@
     }
   } else NULL
 
-  ci_pct <- round(opts$posterior_summary_plot_ci_level * 100)
-  ci_over <- sprintf("%g%% Credible Interval", ci_pct)
+  ci_over <- sprintf("%g%% Credible Interval", round(opts$posterior_summary_plot_ci_level * 100))
   if (isTRUE(opts$posterior_summary_table)) {
-    ps_rows <- lapply(seq_along(coef_names), function(k) {
-      lbf_k <- if (!is.null(inc_res$log_bf_incl) && length(inc_res$log_bf_incl) >= k) inc_res$log_bf_incl[k] else NULL
-      list(
-        coefficient = disp_names[k],
-        pInclprior = inc_res$p_incl_prior[k],
-        pExclprior = inc_res$p_excl_prior[k],
-        pIncl = inc_res$p_incl[k],
-        pExcl = inc_res$p_excl[k],
-        BFincl = jaspBayesNg::jb_recode_bf(inc_res$bf_incl[k], opts$bayes_factor_type, log_bf10 = lbf_k),
-        mean = sum_res$means[k],
-        sd = sum_res$sds[k],
-        lowerCri = sum_res$ci_mat[k, 1L],
-        upperCri = sum_res$ci_mat[k, 2L]
-      )
-    })
+    ps_df <- data.frame(
+      coefficient = disp_names,
+      pInclprior = inc_res$p_incl_prior,
+      pExclprior = inc_res$p_excl_prior,
+      pIncl = inc_res$p_incl,
+      pExcl = inc_res$p_excl,
+      BFincl = jaspBayesNg::jb_recode_bf(inc_res$bf_incl, opts$bayes_factor_type, log_bf10 = inc_res$log_bf_incl),
+      mean = sum_res$means,
+      sd = sum_res$sds,
+      lowerCri = sum_res$ci_mat[, 1L],
+      upperCri = sum_res$ci_mat[, 2L],
+      stringsAsFactors = FALSE
+    )
     report$table("postSumTable", "Posterior Summaries of Coefficients", columns = list(
       jaspNg::jasp_col("coefficient", "Coefficient", type = "string"),
       jaspNg::jasp_col("pInclprior", "P(incl)", type = "number"),
@@ -638,25 +558,27 @@
       jaspNg::jasp_col("sd", "SD", type = "number"),
       jaspNg::jasp_col("lowerCri", "Lower", type = "number", overtitle = ci_over),
       jaspNg::jasp_col("upperCri", "Upper", type = "number", overtitle = ci_over)
-    ), rows = ps_rows)
+    ), rows = ps_df)
   }
 
   # 3. Descriptives Tables
   if (isTRUE(opts$descriptives) && !is.null(raw_df)) {
-    num_vars <- if (is_logistic) covs else c(dep, covs)
-    num_vars <- unique(num_vars[nzchar(num_vars)])
+    num_vars <- unique((if (is_logistic) covs else c(dep, covs))[nzchar(if (is_logistic) covs else c(dep, covs))])
     if (length(num_vars) > 0L) {
-      d_rows <- lapply(num_vars, function(vc) {
-        vals <- raw_df[[vc]]
-        vals <- vals[!is.na(vals)]
-        list(v = .col_disp(data, vc), N = as.integer(length(vals)), mean = mean(vals), sd = stats::sd(vals))
-      })
+      ms_list <- lapply(num_vars, function(vc) jaspStatsNg::js_safe_mean_and_std(raw_df[[vc]]))
+      d_df <- data.frame(
+        v = .col_disp(data, num_vars),
+        N = vapply(ms_list, function(m) as.integer(m$n), integer(1L)),
+        mean = vapply(ms_list, `[[`, numeric(1L), "mean"),
+        sd = vapply(ms_list, `[[`, numeric(1L), "sd"),
+        stringsAsFactors = FALSE
+      )
       report$table("descriptivesTable", if (is_logistic) "Covariate Descriptives" else "Descriptives", columns = list(
         jaspNg::jasp_col("v", "Variable", type = "string"),
         jaspNg::jasp_col("N", "N", type = "int"),
         jaspNg::jasp_col("mean", "Mean", type = "number"),
         jaspNg::jasp_col("sd", "SD", type = "number")
-      ), rows = d_rows)
+      ), rows = d_df)
     }
     if (is_logistic) {
       fac_all <- unique(c(dep, facs))
@@ -683,10 +605,8 @@
 
   # 4. Model Averaged Predictions & Residuals (cached/reused across plots & ExportBayesian)
   need_res <- any(
-    isTRUE(opts$residuals_vs_fitted_plot),
-    isTRUE(opts$qq_plot),
-    isTRUE(opts$residuals_saved_to_data),
-    isTRUE(opts$residual_sds_saved_to_data)
+    isTRUE(opts$residuals_vs_fitted_plot), isTRUE(opts$qq_plot),
+    isTRUE(opts$residuals_saved_to_data), isTRUE(opts$residual_sds_saved_to_data)
   )
   pred_info <- if (need_res) {
     pr <- .bas_predict_step(bas_obj = bas_obj, is_logistic = is_logistic)
@@ -697,24 +617,26 @@
   if (isTRUE(opts$posterior_summary_plot)) {
     idx <- seq_along(coef_names)
     if (isTRUE(opts$posterior_summary_plot_without_intercept) && length(idx) > 1L) idx <- idx[-1L]
-    p <- .plot_bayesian_coef_summary(
-      labels = disp_names[idx],
-      est = sum_res$means[idx],
-      lo = sum_res$ci_mat[idx, 1L],
-      hi = sum_res$ci_mat[idx, 2L],
-      ci_level = opts$posterior_summary_plot_ci_level
-    )
-    if (!is.null(p)) report$plot("posteriorSummaryPlot", "Posterior Coefficients with Credible Intervals", p)
+    if (length(idx) > 0L) {
+      p <- jaspGraphsNg::jg_forest_plot(
+        labels = as.character(disp_names[idx]),
+        estimates = as.numeric(sum_res$means[idx]),
+        ci_lower = as.numeric(sum_res$ci_mat[idx, 1L]),
+        ci_upper = as.numeric(sum_res$ci_mat[idx, 2L]),
+        zero_line = TRUE, reference_value = 0.0,
+        value_label = "Posterior Coefficient", label_title = "Predictor",
+        interval_label = sprintf("%g%% CrI", round(opts$posterior_summary_plot_ci_level * 100)),
+        width = 460L
+      )
+      report$plot("posteriorSummaryPlot", "Posterior Coefficients with Credible Intervals", p)
+    }
   }
 
   if (isTRUE(opts$inclusion_probabilities_plot) && length(coef_names) > 1L) {
     idx <- 2:length(coef_names)
     p <- jaspGraphsNg::jg_bar_plot(
-      groups = disp_names[idx],
-      estimates = inc_res$p_incl[idx],
-      group_label = "Predictor",
-      value_label = "Marginal Inclusion Probability",
-      fix_zero = TRUE
+      groups = disp_names[idx], estimates = inc_res$p_incl[idx],
+      group_label = "Predictor", value_label = "Marginal Inclusion Probability", fix_zero = TRUE
     )
     report$plot("inclusionProbabilitiesPlot", "Marginal Inclusion Probabilities", p)
   }
@@ -723,40 +645,45 @@
     cbma <- sum_res$coef_bma
     for (k in 2:length(coef_names)) {
       p <- .plot_bayesian_marginal_posterior(
-        mean_val = sum_res$means[k],
-        sd_val = sum_res$sds[k],
-        p_incl = inc_res$p_incl[k],
-        term_label = disp_names[k],
-        cond_means = cbma$conditionalmeans[, k],
-        cond_sds = cbma$conditionalsd[, k],
-        model_probs = cbma$postprobs,
-        ci_lower = sum_res$ci_mat[k, 1L],
-        ci_upper = sum_res$ci_mat[k, 2L],
-        ci_level = opts$posterior_summary_plot_ci_level,
-        width = 460L,
-        height = 300L
+        mean_val = sum_res$means[k], sd_val = sum_res$sds[k], p_incl = inc_res$p_incl[k],
+        term_label = disp_names[k], cond_means = cbma$conditionalmeans[, k],
+        cond_sds = cbma$conditionalsd[, k], model_probs = cbma$postprobs,
+        ci_lower = sum_res$ci_mat[k, 1L], ci_upper = sum_res$ci_mat[k, 2L],
+        ci_level = opts$posterior_summary_plot_ci_level, width = 460L, height = 300L
       )
       report$plot(paste0("marginalPosterior_", k - 1L), paste0("Marginal Posterior: ", disp_names[k]), p, width = 460L, height = 300L)
     }
   }
 
   if (isTRUE(opts$log_posterior_odds_plot) && length(coef_names) > 1L) {
-    p <- .plot_bayesian_log_odds(
-      which_mat = which_mat[, -1L, drop = FALSE],
-      term_labels = disp_names[-1L],
-      post_probs = post_probs
-    )
+    p <- .plot_bayesian_log_odds(which_mat[, -1L, drop = FALSE], disp_names[-1L], post_probs)
     if (!is.null(p)) report$plot("logPosteriorOddsPlot", "Log Posterior Odds", p)
   }
 
   if (isTRUE(opts$model_complexity_plot)) {
-    p <- .plot_bayesian_complexity(bas_obj$logmarg, bas_obj$size - 1L)
-    if (!is.null(p)) report$plot("modelComplexityPlot", "Model Complexity: Log(P(data|M)) vs. Size", p)
+    df_k <- data.frame(size = as.numeric(bas_obj$size - 1L), log_marg = as.numeric(bas_obj$logmarg))
+    df_k <- df_k[is.finite(df_k$log_marg), , drop = FALSE]
+    if (nrow(df_k) > 0L) {
+      agg <- stats::aggregate(log_marg ~ size, data = df_k, FUN = mean)
+      agg <- agg[order(agg$size), , drop = FALSE]
+      p <- jaspGraphsNg::jg_curve_with_bands(
+        df = agg, x = "size", y = "log_marg", points_df = df_k,
+        x_label = "Model Dimension (Predictors)", y_label = "Log(P(data|M))",
+        width = 460L, height = 300L
+      )
+      report$plot("modelComplexityPlot", "Model Complexity: Log(P(data|M)) vs. Size", p)
+    }
   }
 
-  if (isTRUE(opts$model_probabilities_plot)) {
-    p <- .plot_bayesian_model_probs(post_probs)
-    if (!is.null(p)) report$plot("modelProbabilitiesPlot", "Cumulative Model Probabilities", p)
+  if (isTRUE(opts$model_probabilities_plot) && length(post_probs) > 0L) {
+    df_m <- data.frame(rank = seq_along(post_probs), cum_p = cumsum(sort(as.numeric(post_probs), decreasing = TRUE)))
+    p <- jaspGraphsNg::jg_curve_with_bands(
+      df = df_m, x = "rank", y = "cum_p", points_df = df_m,
+      x_label = "Model Rank", y_label = "Cumulative Model Probability",
+      y_scale = jaspGraphsNg::vl_scale(domain = c(0.0, 1.0)),
+      width = 460L, height = 300L
+    )
+    report$plot("modelProbabilitiesPlot", "Cumulative Model Probabilities", p)
   }
 
   if (isTRUE(opts$residuals_vs_fitted_plot) && !is.null(pred_info)) {
@@ -772,27 +699,11 @@
   }
 
   # 6. ExportBayesian Outputs
-  if (isTRUE(opts$residuals_saved_to_data) && nzchar(trimws(opts$residuals_saved_to_data_column)) && !is.null(pred_info)) {
-    report$output_column(
-      key = "residualsSaved",
-      name = trimws(opts$residuals_saved_to_data_column),
-      values = pred_info$residuals,
-      target = data,
-      column_type = "scale",
-      row_ids = rids,
-      description = "Bayesian model-averaged residuals"
-    )
-  }
-  if (isTRUE(opts$residual_sds_saved_to_data) && nzchar(trimws(opts$residual_sds_saved_to_data_column)) && !is.null(pred_info)) {
-    report$output_column(
-      key = "residualSdsSaved",
-      name = trimws(opts$residual_sds_saved_to_data_column),
-      values = pred_info$res_sds,
-      target = data,
-      column_type = "scale",
-      row_ids = rids,
-      description = "Bayesian predictive residual SDs"
-    )
+  if (!is.null(pred_info)) {
+    .save_scale_col(report, data, opts$residuals_saved_to_data, opts$residuals_saved_to_data_column,
+                    "residualsSaved", pred_info$residuals, rids, "Bayesian model-averaged residuals")
+    .save_scale_col(report, data, opts$residual_sds_saved_to_data, opts$residual_sds_saved_to_data_column,
+                    "residualSdsSaved", pred_info$res_sds, rids, "Bayesian predictive residual SDs")
   }
 
   report

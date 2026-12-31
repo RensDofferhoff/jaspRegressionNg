@@ -1,12 +1,7 @@
 # Shared utilities for jaspRegressionNg (D11 _end token safe, zero legacy deps)
 
 # Normalize optional variable selection from QML ("" or character(0) -> NULL).
-.safe_var <- function(x) {
-  if (is.null(x) || length(x) == 0L) return(NULL)
-  x <- as.character(x[1L])
-  if (is.na(x) || !nzchar(trimws(x))) return(NULL)
-  x
-}
+.safe_var <- jaspNg::jasp_cell_str
 
 # Decode a character vector of column keys into human-readable display names.
 .col_disp <- function(data, cols) {
@@ -26,9 +21,35 @@
   fn
 }
 
+# Normalize factor columns to unordered treatment-contrast factors while preserving level order.
+.normalize_factors <- function(df, facs) {
+  for (fc in facs) {
+    f <- droplevels(jaspNg::jasp_to_factor(df[[fc]], ordered = FALSE))
+    if (nlevels(f) >= 2L) stats::contrasts(f) <- stats::contr.treatment(levels(f))
+    df[[fc]] <- f
+  }
+  df
+}
+
+# Emit an optional saved scale output column via jaspNg::jasp_emit_output_column().
+.save_scale_col <- function(report, data, enabled, col_name, key, values, row_ids, description) {
+  nm <- jaspNg::jasp_cell_str(col_name)
+  if (!isTRUE(enabled) || is.null(nm)) return(invisible(NULL))
+  jaspNg::jasp_emit_output_column(
+    report = report,
+    target = data,
+    key = key,
+    name = nm,
+    values = as.numeric(values),
+    row_ids = row_ids,
+    column_type = "scale",
+    description = description
+  )
+}
+
 # Extract data frame with base 0-based row IDs preserved for output_column saving.
 # Returns list(df = complete-case data frame without __row_id, row_ids = integer,
-#              full_df = raw data frame, full_row_ids = integer, col_names = cols).
+#              full_df = raw data frame, full_row_ids = integer).
 .extract_df <- function(data, cols, complete = TRUE, na_cols = cols) {
   cols <- unique(as.character(cols[nzchar(cols)]))
   if (length(cols) == 0L) {
@@ -39,8 +60,7 @@
       full_row_ids = integer(0)
     ))
   }
-  sub <- data$select(cols)
-  raw <- sub$to_data_frame(include_row_id = TRUE)
+  raw <- data$select(cols)$to_data_frame(include_row_id = TRUE)
   rids <- raw[["__row_id"]]
   if (is.null(rids)) rids <- seq_len(nrow(raw)) - 1L
   raw[["__row_id"]] <- NULL
@@ -72,33 +92,24 @@
 .make_alias_map <- function(df, cols, data) {
   cols <- unique(intersect(as.character(cols), names(df)))
   am <- jaspNg::jasp_alias_map(cols, prefix = "v")
-  o2s <- am$to_safe
-  s2o <- am$to_orig
   disp <- .col_disp(data, am$cols)
-  s2d <- stats::setNames(disp, unname(o2s))
-  o2d <- stats::setNames(disp, am$cols)
-  safe_df <- jaspNg::jasp_rename_to_safe(df[, am$cols, drop = FALSE], am)
-  list(safe_df = safe_df, o2s = o2s, s2o = s2o, s2d = s2d, o2d = o2d)
+  list(
+    safe_df = jaspNg::jasp_rename_to_safe(df[, am$cols, drop = FALSE], am),
+    o2s = am$to_safe,
+    s2o = am$to_orig,
+    s2d = stats::setNames(disp, unname(am$to_safe)),
+    o2d = stats::setNames(disp, am$cols),
+    data = data
+  )
 }
 
 # Translate a single model term (vector of original variable names) into safe alias syntax.
 .term_to_safe <- function(term_vars, o2s) {
   term_vars <- as.character(term_vars)
-  # Support quadratic terms encoded as I(var^2) or two identical var names
   if (length(term_vars) == 2L && identical(term_vars[1L], term_vars[2L])) {
-    s <- o2s[[term_vars[1L]]]
-    return(paste0("I(", s, "^2)"))
+    return(paste0("I(", o2s[[term_vars[1L]]], "^2)"))
   }
   paste(unname(o2s[term_vars]), collapse = ":")
-}
-
-# Format a term (vector of safe aliases or display names) for display output.
-.term_disp <- function(term_vars, o2d, sep = " * ") {
-  term_vars <- as.character(term_vars)
-  if (length(term_vars) == 2L && identical(term_vars[1L], term_vars[2L])) {
-    return(paste0(jaspNg::jasp_safe_lookup(o2d, term_vars[1L], default = term_vars[1L]), "\u00b2"))
-  }
-  jaspNg::jasp_format_term(term_vars, data = o2d, sep = sep)
 }
 
 # Build a regression formula on safe aliases (delegating standard formulas to
@@ -113,37 +124,27 @@
   has_off <- !is.null(offset_orig) && nzchar(offset_orig) && (offset_orig %in% names(o2s))
   if (!has_quad && !has_off) {
     return(jaspNg::jasp_safe_formula(
-      lhs       = dep_orig,
-      rhs_terms = terms_list,
-      alias_map = o2s,
-      intercept = intercept,
-      env       = env
+      lhs = dep_orig, rhs_terms = terms_list, alias_map = o2s,
+      intercept = intercept, env = env
     ))
   }
   lhs <- o2s[[dep_orig]]
   rhs_parts <- character(0)
   if (!isTRUE(intercept)) rhs_parts <- "0"
   if (length(terms_list) > 0L) {
-    term_strs <- vapply(terms_list, .term_to_safe, character(1L), o2s = o2s)
-    rhs_parts <- c(rhs_parts, term_strs)
+    rhs_parts <- c(rhs_parts, vapply(terms_list, .term_to_safe, character(1L), o2s = o2s))
   } else if (isTRUE(intercept)) {
     rhs_parts <- "1"
   }
-  if (has_off) {
-    rhs_parts <- c(rhs_parts, paste0("offset(", o2s[[offset_orig]], ")"))
-  }
+  if (has_off) rhs_parts <- c(rhs_parts, paste0("offset(", o2s[[offset_orig]], ")"))
   if (length(rhs_parts) == 0L) rhs_parts <- "1"
   stats::as.formula(paste(lhs, "~", paste(rhs_parts, collapse = " + ")), env = env)
 }
 
-# Normalize a single QML term element (can be list(components=..., isNuisance=...),
-# QML list(value=..., types=...), character vector, or single string) into a character
-# vector of column names.
+# Normalize a single QML term element into a character vector of column names.
 .extract_term_components <- function(x) {
   x <- jaspNg::jasp_unwrap_qml(x)
-  if (is.list(x) && "components" %in% names(x)) {
-    x <- jaspNg::jasp_unwrap_qml(x$components)
-  }
+  if (is.list(x) && "components" %in% names(x)) x <- jaspNg::jasp_unwrap_qml(x$components)
   x <- jaspNg::jasp_unwrap_qml_recursive(x)
   if (is.list(x)) x <- unlist(x, recursive = TRUE, use.names = FALSE)
   x <- as.character(x)
@@ -151,14 +152,11 @@
 }
 
 # Parse RegressionLinear / RegressionLogistic hierarchical modelTerms into blocks.
-# Supports both Classic JASP block structure:
-#   list(list(components=list("a","b")), list(components=list("c")))
-# and live QML wrapped components (`list(value=..., types=...)`), flat term lists, or empty default.
 .parse_reg_blocks <- function(model_terms_opt, covariates = character(0),
                               factors = character(0), quadratic_terms = FALSE,
                               nested = TRUE) {
-  all_vars <- c(as.character(covariates), as.character(factors))
-  all_vars <- unique(all_vars[nzchar(all_vars)])
+  all_vars <- unique(c(as.character(covariates), as.character(factors)))
+  all_vars <- all_vars[nzchar(all_vars)]
   model_terms_opt <- jaspNg::jasp_unwrap_qml(model_terms_opt)
 
   blocks <- list()
@@ -166,54 +164,34 @@
     first_blk <- jaspNg::jasp_unwrap_qml(model_terms_opt[[1L]])
     first_comps <- if (is.list(first_blk) && ("components" %in% names(first_blk))) {
       jaspNg::jasp_unwrap_qml(first_blk$components)
-    } else {
-      NULL
-    }
-    # Distinguish block list vs flat term list
-    is_block_list <- is.list(first_blk) &&
-      ("components" %in% names(first_blk)) &&
-      (length(first_comps) == 0L ||
-       is.list(first_comps[[1L]]) ||
-       ("name" %in% names(first_blk)))
+    } else NULL
+    is_block_list <- is.list(first_blk) && ("components" %in% names(first_blk)) &&
+      (length(first_comps) == 0L || is.list(first_comps[[1L]]) || ("name" %in% names(first_blk)))
     if (is_block_list) {
       for (blk in model_terms_opt) {
-        blk <- jaspNg::jasp_unwrap_qml(blk)
-        raw_terms <- jaspNg::jasp_unwrap_qml(blk$components)
-        parsed <- list()
-        if (length(raw_terms) > 0L) {
-          for (t in raw_terms) {
-            comp <- .extract_term_components(t)
-            if (length(comp) > 0L) parsed[[length(parsed) + 1L]] <- comp
-          }
-        }
-        blocks[[length(blocks) + 1L]] <- parsed
+        raw_terms <- jaspNg::jasp_unwrap_qml(jaspNg::jasp_unwrap_qml(blk)$components)
+        parsed <- lapply(raw_terms, .extract_term_components)
+        blocks[[length(blocks) + 1L]] <- parsed[lengths(parsed) > 0L]
       }
     } else {
       parsed <- lapply(model_terms_opt, .extract_term_components)
-      parsed <- parsed[lengths(parsed) > 0L]
-      blocks[[1L]] <- parsed
+      blocks[[1L]] <- parsed[lengths(parsed) > 0L]
     }
   } else {
-    parsed <- lapply(all_vars, function(v) v)
-    blocks[[1L]] <- parsed
+    blocks[[1L]] <- lapply(all_vars, identity)
   }
 
-  # Remove completely empty trailing/duplicate blocks if only 1 default? Wait:
-  # Classic keeps Model 0 (null/empty block) explicitly when passed in QML.
-  # Append quadratic terms for numeric covariates if requested.
   if (isTRUE(quadratic_terms) && length(covariates) > 0L) {
     quads <- lapply(as.character(covariates[nzchar(covariates)]), function(v) c(v, v))
     last_i <- length(blocks)
     existing <- vapply(blocks[[last_i]], paste, character(1L), collapse = ":")
     for (q in quads) {
-      qs <- paste(q, collapse = ":")
-      if (!(qs %in% existing)) {
+      if (!(paste(q, collapse = ":") %in% existing)) {
         blocks[[last_i]][[length(blocks[[last_i]]) + 1L]] <- q
       }
     }
   }
 
-  # If nested = TRUE, cumulative blocks inherit prior blocks' terms
   if (isTRUE(nested) && length(blocks) > 1L) {
     cum_terms <- list()
     seen <- character(0)
@@ -240,72 +218,62 @@
   all_vars <- all_vars[nzchar(all_vars)]
   parsed <- jaspNg::jasp_parse_model_terms(
     model_terms_opt,
-    default_factors      = character(0),
-    default_covs         = all_vars,
+    default_factors = character(0),
+    default_covs = all_vars,
     include_interactions = FALSE,
-    include_nuisance     = TRUE
+    include_nuisance = TRUE
   )
   list(
-    terms    = lapply(parsed, `[[`, "components"),
+    terms = lapply(parsed, `[[`, "components"),
     nuisance = vapply(parsed, function(x) isTRUE(x$is_nuisance), logical(1L))
   )
 }
 
-# Format fitted model coefficient names back to clean decoded display labels
-# without raw `v1` aliases or ambiguous numeric-factor concatenation unless requested.
-# style = "paren": "facGender (m)"  (Linear/Logistic/Bayesian Regression)
-# style = "raw":   "facGenderm"     (GLM Estimates table matching Classic)
+# Format fitted model coefficient names back to clean decoded display labels.
+# Delegates standard/interaction/factor-level decoding to jaspNg::jasp_decode_model_term()
+# while preserving quadratic x² labels, VGAM `:k` response suffixes, R-coerced numeric
+# factor xlevels, and Classic GLM `style = "raw"` ("facGenderm") formatting.
 .format_coef_labels <- function(coef_names, s2d, safe_df, xlevels = NULL,
-                                style = c("paren", "raw")) {
+                                style = c("paren", "raw"), s2o = NULL, data = NULL) {
   style <- match.arg(style)
   factor_cols <- names(safe_df)[vapply(safe_df, is.factor, logical(1L))]
   if (is.null(xlevels)) {
     xlevels <- stats::setNames(lapply(factor_cols, function(f) levels(safe_df[[f]])), factor_cols)
   }
+  safe_keys <- names(s2d)[order(nchar(names(s2d)), decreasing = TRUE)]
+  alias_map <- if (!is.null(s2o)) s2o else stats::setNames(names(s2d), names(s2d))
+  disp_src <- if (!is.null(data) && !is.null(s2o)) data else s2d
 
-  fmt_part <- function(part) {
-    if (identical(part, "(Intercept)") || identical(part, "Intercept")) {
-      return(part)
-    }
-    # Handle quadratic I(v1^2)
-    m_quad <- regexec("^I\\((v[0-9]+)\\^2\\)$", part)
-    reg_q <- regmatches(part, m_quad)[[1L]]
-    if (length(reg_q) == 3L) {
-      return(paste0(s2d[[reg_q[2L]]], "\u00b2"))
-    }
-    # Match safe variable prefix + optional factor level
-    # Check longest safe keys first to avoid v1 matching v10
-    safe_keys <- names(s2d)[order(nchar(names(s2d)), decreasing = TRUE)]
+  fmt_fallback_part <- function(part) {
     for (sk in safe_keys) {
-      if (identical(part, sk)) {
-        return(s2d[[sk]])
-      }
+      if (identical(part, sk)) return(s2d[[sk]])
       if (startsWith(part, sk)) {
         rest <- substr(part, nchar(sk) + 1L, nchar(part))
-        # Check if rest matches a known level of factor sk (or polynomial/contrast suffix)
-        lvls <- xlevels[[sk]]
-        if (!is.null(lvls) && (rest %in% lvls || nzchar(rest))) {
-          if (style == "paren") {
-            return(paste0(s2d[[sk]], " (", rest, ")"))
-          } else {
-            return(paste0(s2d[[sk]], rest))
-          }
+        if (!is.null(xlevels[[sk]]) && nzchar(rest)) {
+          return(if (style == "paren") paste0(s2d[[sk]], " (", rest, ")") else paste0(s2d[[sk]], rest))
         }
       }
     }
     part
   }
 
+  fmt_part <- function(part) {
+    if (identical(part, "(Intercept)") || identical(part, "Intercept")) return(part)
+    reg_q <- regmatches(part, regexec("^I\\((v[0-9]+)\\^2\\)$", part))[[1L]]
+    if (length(reg_q) == 3L) return(paste0(s2d[[reg_q[2L]]], "\u00b2"))
+    if (style == "paren") {
+      dec <- jaspNg::jasp_decode_model_term(part, alias_map = alias_map, data = disp_src, sep = " * ")
+      if (!identical(dec, part)) return(dec)
+    }
+    fmt_fallback_part(part)
+  }
+
   vapply(coef_names, function(nm) {
-    if (identical(nm, "(Intercept)") || identical(nm, "Intercept")) return(nm)
-    # Handle VGAM multivariate/ordinal intercept names like (Intercept):1
-    if (grepl("^\\(Intercept\\):", nm)) {
+    if (identical(nm, "(Intercept)") || identical(nm, "Intercept") || grepl("^\\(Intercept\\):", nm)) {
       return(nm)
     }
-    # Handle VGAM predictor suffix ":1", ":2" ONLY when trailing after known colon or at end
     vgam_suffix <- ""
     if (grepl(":[0-9]+$", nm) && !grepl("^I\\(", nm)) {
-      # Distinguish VGAM response category suffix from interaction if not matching a variable
       cand_tail <- sub("^.*(:[0-9]+)$", "\\1", nm)
       cand_head <- substr(nm, 1L, nchar(nm) - nchar(cand_tail))
       parts_head <- strsplit(cand_head, ":", fixed = TRUE)[[1L]]
@@ -315,14 +283,14 @@
       }
     }
     parts <- strsplit(nm, ":", fixed = TRUE)[[1L]]
-    out <- paste(vapply(parts, fmt_part, character(1L)), collapse = " * ")
-    paste0(out, vgam_suffix)
+    paste0(paste(vapply(parts, fmt_part, character(1L)), collapse = " * "), vgam_suffix)
   }, character(1L), USE.NAMES = FALSE)
 }
 
 # Format linear model equation string safely with decoded display names.
-.format_equation <- function(dep_disp, coef_vec, s2d, safe_df, xlevels = NULL) {
-  lbls <- .format_coef_labels(names(coef_vec), s2d, safe_df, xlevels, style = "paren")
+.format_equation <- function(dep_disp, coef_vec, s2d, safe_df, xlevels = NULL,
+                             s2o = NULL, data = NULL) {
+  lbls <- .format_coef_labels(names(coef_vec), s2d, safe_df, xlevels, style = "paren", s2o = s2o, data = data)
   parts <- character(0)
   for (i in seq_along(coef_vec)) {
     val <- coef_vec[[i]]
@@ -334,21 +302,142 @@
     } else {
       sgn <- if (length(parts) == 0L) {
         if (val < 0) "-" else ""
-      } else {
-        if (val < 0) " - " else " + "
-      }
+      } else if (val < 0) " - " else " + "
       parts <- c(parts, paste0(sgn, val_str, " * ", nm))
     }
   }
   paste0(dep_disp, " = ", paste(parts, collapse = ""))
 }
 
-# Vovk-Sellke maximum p-ratio (MPR = 1/(-e*p*log(p)) for p < 1/e, else 1).
-.vovk_sellke_mpr <- function(p) {
-  jaspStatsNg::js_vovk_sellke_mpr(p)
+# Build a prediction grid varying one predictor while holding numeric predictors at mean
+# and factor predictors at their reference level.
+.make_pred_grid <- function(safe_df, vary_col, vary_vals) {
+  nd <- safe_df[rep(1L, length(vary_vals)), , drop = FALSE]
+  for (col_s in names(nd)) {
+    if (is.numeric(safe_df[[col_s]])) {
+      nd[[col_s]] <- mean(safe_df[[col_s]], na.rm = TRUE)
+    } else if (is.factor(safe_df[[col_s]])) {
+      nd[[col_s]] <- factor(levels(safe_df[[col_s]])[1L], levels = levels(safe_df[[col_s]]))
+    }
+  }
+  nd[[vary_col]] <- if (is.factor(safe_df[[vary_col]])) {
+    factor(vary_vals, levels = levels(safe_df[[vary_col]]))
+  } else {
+    vary_vals
+  }
+  nd
 }
 
-# VIF / GVIF port matching car::vif / Classic .vif.default without pulling ggplot2.
+# Extract BCa (or percentile fallback) bootstrap CI bounds under sandbox guards.
+.boot_ci_bounds <- function(b_obj, ci_level, index = 1L) {
+  if (is.null(b_obj)) return(c(lower = NA_real_, upper = NA_real_))
+  ci_b <- tryCatch(
+    jaspNg::jasp_with_sandbox_guards(
+      boot::boot.ci(b_obj, index = index, conf = ci_level, type = c("bca", "perc")),
+      single_core = FALSE, null_device = FALSE, suppress_warnings = TRUE
+    ),
+    error = function(e) NULL
+  )
+  if (!is.null(ci_b$bca)) return(c(lower = ci_b$bca[4L], upper = ci_b$bca[5L]))
+  if (!is.null(ci_b$percent)) return(c(lower = ci_b$percent[4L], upper = ci_b$percent[5L]))
+  c(lower = NA_real_, upper = NA_real_)
+}
+
+# Summarize bootstrapped coefficient SE and BCa/percentile CIs across all model coefficients.
+.boot_coef_ci_summary <- function(b_obj, ci_level) {
+  if (is.null(b_obj)) return(NULL)
+  p <- length(b_obj$t0)
+  b_se <- apply(b_obj$t, 2L, stats::sd, na.rm = TRUE)
+  lo <- rep(NA_real_, p); hi <- rep(NA_real_, p)
+  for (k in seq_len(p)) {
+    bnds <- .boot_ci_bounds(b_obj, ci_level, index = k)
+    lo[k] <- bnds[["lower"]]; hi[k] <- bnds[["upper"]]
+  }
+  list(se = b_se, lo = lo, hi = hi)
+}
+
+# Emit Casewise Diagnostics table shared by Linear, Logistic, and Generalized Linear Models.
+.emit_casewise_table <- function(report, fit_obj, rids, std_res, observed, observed_is_str,
+                                 dep_disp, predicted, residual, cooks, dffits, covratio, hat,
+                                 dfbetas = NULL, xlevels = NULL, amap, opts,
+                                 key_style = c("reg", "glm")) {
+  key_style <- match.arg(key_style)
+  n_obs <- length(predicted)
+  mahal <- if (isTRUE(opts$mahalanobis)) {
+    tryCatch({
+      X_m <- stats::model.matrix(fit_obj)
+      if ("(Intercept)" %in% colnames(X_m)) X_m <- X_m[, setdiff(colnames(X_m), "(Intercept)"), drop = FALSE]
+      if (ncol(X_m) >= 1L) stats::mahalanobis(X_m, colMeans(X_m), stats::cov(X_m)) else rep(NA_real_, n_obs)
+    }, error = function(e) rep(NA_real_, n_obs))
+  } else rep(NA_real_, n_obs)
+
+  dfb_mat <- if (isTRUE(opts$dfbetas)) {
+    if (!is.null(dfbetas)) dfbetas else tryCatch(stats::dfbetas(fit_obj), error = function(e) NULL)
+  } else NULL
+  dfb_lbls <- if (!is.null(dfb_mat) && ncol(dfb_mat) > 0L) {
+    .format_coef_labels(colnames(dfb_mat), amap$s2d, amap$safe_df, xlevels,
+                        style = "paren", s2o = amap$s2o, data = amap$data)
+  } else character(0)
+
+  idx_keep <- switch(
+    opts$residual_casewise_diagnostic_type,
+    outliersOutside = which(abs(std_res) > opts$residual_casewise_diagnostic_z_threshold),
+    cooksDistance = which(cooks > opts$residual_casewise_diagnostic_cooks_distance_threshold),
+    allCases = seq_len(n_obs)
+  )
+
+  kmap <- if (key_style == "glm") {
+    list(case = "caseN", std = "stdResidual", obs = "dependent", pred = "predicted",
+         res = "residual", cooks = "cooksDistance", dffits = "dffits",
+         cov = "covarianceRatio", lev = "leverage", mahal = "mahalanobis", dfb = "dfbeta_")
+  } else {
+    list(case = "case", std = "std_res", obs = "observed", pred = "predicted",
+         res = "residual", cooks = "cooks", dffits = "dffits",
+         cov = "covratio", lev = "leverage", mahal = "mahal", dfb = "dfb_")
+  }
+
+  cw_cols <- list(
+    jaspNg::jasp_col(kmap$case, "Case Number", type = "int"),
+    jaspNg::jasp_col(kmap$std, "Std. Residual", type = "number"),
+    jaspNg::jasp_col(kmap$obs, dep_disp, type = if (isTRUE(observed_is_str)) "string" else "number"),
+    jaspNg::jasp_col(kmap$pred, "Predicted Value", type = "number"),
+    jaspNg::jasp_col(kmap$res, "Residual", type = "number"),
+    jaspNg::jasp_col(kmap$cooks, "Cook's Distance", type = "number")
+  )
+  if (isTRUE(opts$dffits)) cw_cols[[length(cw_cols) + 1L]] <- jaspNg::jasp_col(kmap$dffits, "DFFITS", type = "number")
+  if (isTRUE(opts$covariance_ratio)) cw_cols[[length(cw_cols) + 1L]] <- jaspNg::jasp_col(kmap$cov, "Covariance Ratio", type = "number")
+  if (isTRUE(opts$leverage)) cw_cols[[length(cw_cols) + 1L]] <- jaspNg::jasp_col(kmap$lev, "Leverage", type = "number")
+  if (isTRUE(opts$mahalanobis)) cw_cols[[length(cw_cols) + 1L]] <- jaspNg::jasp_col(kmap$mahal, "Mahalanobis", type = "number")
+  for (ki in seq_along(dfb_lbls)) {
+    cw_cols[[length(cw_cols) + 1L]] <- jaspNg::jasp_col(
+      paste0(kmap$dfb, ki), sprintf("DFBETA (%s)", dfb_lbls[ki]), type = "number"
+    )
+  }
+
+  df_cw <- data.frame(
+    a = as.integer(rids[idx_keep] + 1L),
+    b = as.numeric(std_res[idx_keep]),
+    c = if (isTRUE(observed_is_str)) as.character(observed[idx_keep]) else as.numeric(observed[idx_keep]),
+    d = as.numeric(predicted[idx_keep]),
+    e = as.numeric(residual[idx_keep]),
+    f = as.numeric(cooks[idx_keep]),
+    stringsAsFactors = FALSE
+  )
+  names(df_cw) <- c(kmap$case, kmap$std, kmap$obs, kmap$pred, kmap$res, kmap$cooks)
+  if (isTRUE(opts$dffits)) df_cw[[kmap$dffits]] <- as.numeric(dffits[idx_keep])
+  if (isTRUE(opts$covariance_ratio)) df_cw[[kmap$cov]] <- as.numeric(covratio[idx_keep])
+  if (isTRUE(opts$leverage)) df_cw[[kmap$lev]] <- as.numeric(hat[idx_keep])
+  if (isTRUE(opts$mahalanobis)) df_cw[[kmap$mahal]] <- as.numeric(mahal[idx_keep])
+  for (ki in seq_along(dfb_lbls)) {
+    df_cw[[paste0(kmap$dfb, ki)]] <- as.numeric(dfb_mat[idx_keep, ki])
+  }
+  report$table("casewiseTable", "Casewise Diagnostics", columns = cw_cols, rows = df_cw)
+}
+
+# Vovk-Sellke maximum p-ratio (delegates directly to jaspStatsNg).
+.vovk_sellke_mpr <- jaspStatsNg::js_vovk_sellke_mpr
+
+# VIF / GVIF port matching car::vif / Classic .vif.default without legacy plotting deps.
 # adjust_multi_df = TRUE: returns (GVIF^(1/(2*Df)))^2 (Fox & Monette VIF-equivalent scale for Linear Regression).
 # adjust_multi_df = FALSE: returns raw GVIF (matching Classic RegressionLogistic / GLM Multicollinearity Diagnostics).
 .vif_default <- function(mod, adjust_multi_df = TRUE) {
@@ -367,17 +456,14 @@
   detR <- det(R)
   if (!is.finite(detR) || detR <= 0) return(NULL)
   n_terms <- length(term_labels)
-  vifs <- numeric(n_terms)
-  names(vifs) <- term_labels
+  vifs <- stats::setNames(numeric(n_terms), term_labels)
   for (i in seq_len(n_terms)) {
     subs <- which(assign == i)
     if (length(subs) == 0L) {
       vifs[i] <- NA_real_
       next
     }
-    R_sub <- R[subs, subs, drop = FALSE]
-    R_other <- R[-subs, -subs, drop = FALSE]
-    gvif <- det(R_sub) * det(R_other) / detR
+    gvif <- det(R[subs, subs, drop = FALSE]) * det(R[-subs, -subs, drop = FALSE]) / detR
     df_i <- length(subs)
     if (isTRUE(adjust_multi_df) && df_i > 1L) gvif <- (gvif^(1 / (2 * df_i)))^2
     vifs[i] <- gvif
@@ -416,25 +502,24 @@
   list(ac = ac, dw = dw, p = p_val)
 }
 
-# Compute summary statistics (N, mean, SD, SE) for a set of numeric variables.
+# Compute summary statistics (N, mean, SD, SE) for a set of numeric variables as a data.frame.
 .numeric_descriptives <- function(df_orig, cols, data) {
   cols <- unique(as.character(cols[nzchar(cols)]))
-  rows <- list()
-  for (c in cols) {
-    v <- df_orig[[c]]
-    if (is.numeric(v) || is.integer(v)) {
-      ms <- jaspStatsNg::js_safe_mean_and_std(v)
-      se <- if (ms$n > 1L) ms$sd / sqrt(ms$n) else NA_real_
-      rows[[length(rows) + 1L]] <- list(
-        var = .col_disp(data, c),
-        N = as.integer(ms$n),
-        mean = ms$mean,
-        SD = ms$sd,
-        SE = se
-      )
-    }
+  cols <- cols[vapply(cols, function(c) is.numeric(df_orig[[c]]) || is.integer(df_orig[[c]]), logical(1L))]
+  if (length(cols) == 0L) {
+    return(data.frame(var = character(0), N = integer(0), mean = numeric(0), SD = numeric(0), SE = numeric(0), stringsAsFactors = FALSE))
   }
-  rows
+  ms_list <- lapply(cols, function(c) jaspStatsNg::js_safe_mean_and_std(df_orig[[c]]))
+  ns <- vapply(ms_list, function(m) as.integer(m$n), integer(1L))
+  sds <- vapply(ms_list, `[[`, numeric(1L), "sd")
+  data.frame(
+    var = .col_disp(data, cols),
+    N = ns,
+    mean = vapply(ms_list, `[[`, numeric(1L), "mean"),
+    SD = sds,
+    SE = ifelse(ns > 1L, sds / sqrt(ns), NA_real_),
+    stringsAsFactors = FALSE
+  )
 }
 
 # Summary SE table helper for grouped error-bar descriptive plots.
@@ -442,32 +527,26 @@
   keep <- df[, c(measurevar, groupvars), drop = FALSE]
   keep <- keep[stats::complete.cases(keep), , drop = FALSE]
   if (nrow(keep) == 0L) return(data.frame())
-  grp_list <- lapply(groupvars, function(g) keep[[g]])
-  names(grp_list) <- groupvars
-  agg_n <- stats::aggregate(keep[[measurevar]], by = grp_list, FUN = length)
-  agg_m <- stats::aggregate(keep[[measurevar]], by = grp_list, FUN = mean)
-  agg_sd <- stats::aggregate(keep[[measurevar]], by = grp_list, FUN = stats::sd)
-  out <- agg_m
-  names(out)[ncol(out)] <- "mean"
-  out$N <- as.numeric(agg_n[[ncol(agg_n)]])
-  out$sd <- as.numeric(agg_sd[[ncol(agg_sd)]])
+  grp_list <- stats::setNames(lapply(groupvars, function(g) keep[[g]]), groupvars)
+  out <- stats::aggregate(keep[[measurevar]], by = grp_list, FUN = mean)
+  val_col <- ncol(out)
+  names(out)[val_col] <- "mean"
+  out$N <- as.numeric(stats::aggregate(keep[[measurevar]], by = grp_list, FUN = length)[[val_col]])
+  out$sd <- as.numeric(stats::aggregate(keep[[measurevar]], by = grp_list, FUN = stats::sd)[[val_col]])
   out$se <- out$sd / sqrt(out$N)
-  mult <- stats::qt(conf_interval / 2 + 0.5, pmax(out$N - 1, 1))
-  out$ci <- out$se * mult
+  out$ci <- out$se * stats::qt(conf_interval / 2 + 0.5, pmax(out$N - 1, 1))
   out
 }
 
 # Binary classification confusion & ROC/PR performance metrics + exact Hand (2009) H-measure
 # matching Classic regressionlogistic.R & hmeasure.R (Beta(2, 1 + pi0 / pi1) analytic integration).
 .hmeasure_single <- function(y01, s) {
-  y01 <- as.integer(y01)
-  s <- as.numeric(s)
+  y01 <- as.integer(y01); s <- as.numeric(s)
   n <- length(y01)
   n1 <- sum(y01 == 1L); n0 <- n - n1
   if (n0 == 0L || n1 == 0L) return(NA_real_)
   pi1 <- n1 / n; pi0 <- n0 / n
-  shape1 <- 2.0
-  shape2 <- 1.0 + (pi0 / pi1)
+  shape1 <- 2.0; shape2 <- 1.0 + (pi0 / pi1)
 
   score_dists <- function(y_arr, s_arr) {
     uniq <- sort(unique(s_arr))
@@ -480,15 +559,12 @@
   }
 
   sd_res <- score_dists(y01, s)
-  auc_val <- 1.0 - sum(sd_res$s0 * (sd_res$F1 - 0.5 * sd_res$s1))
-  if (auc_val < 0.5) {
-    s <- 1.0 - s
-    sd_res <- score_dists(y01, s)
+  if ((1.0 - sum(sd_res$s0 * (sd_res$F1 - 0.5 * sd_res$s1))) < 0.5) {
+    sd_res <- score_dists(y01, 1.0 - s)
   }
 
   ch <- grDevices::chull(1.0 - sd_res$F0, pmax(1.0 - sd_res$F1, 1.0 - sd_res$F0))
-  G0 <- 1.0 - sd_res$F0[ch]
-  G1 <- 1.0 - sd_res$F1[ch]
+  G0 <- 1.0 - sd_res$F0[ch]; G1 <- 1.0 - sd_res$F1[ch]
   hc <- length(G0)
   if (hc < 2L) return(0.0)
 
@@ -497,14 +573,11 @@
   b01 <- beta(shape1, 1.0 + shape2)
 
   cost <- numeric(hc + 1L)
-  cost[1L] <- 0.0
   cost[hc + 1L] <- 1.0
-  if (hc >= 2L) {
-    for (i in 2:hc) {
-      num <- pi1 * (G1[i] - G1[i - 1L])
-      den <- pi0 * (G0[i] - G0[i - 1L]) + num
-      cost[i] <- if (den != 0.0) num / den else 0.0
-    }
+  for (i in 2:hc) {
+    num <- pi1 * (G1[i] - G1[i - 1L])
+    den <- pi0 * (G0[i] - G0[i - 1L]) + num
+    cost[i] <- if (den != 0.0) num / den else 0.0
   }
   c_clip <- pmin(pmax(cost, 0.0), 1.0)
   b0 <- stats::pbeta(c_clip, 1.0 + shape1, shape2) * b10 / b00
@@ -518,68 +591,38 @@
 }
 
 .classification_metrics <- function(y01, probs, cutoff = 0.5) {
-  y01 <- as.integer(y01)
-  probs <- as.numeric(probs)
+  y01 <- as.integer(y01); probs <- as.numeric(probs)
   ok <- !is.na(y01) & !is.na(probs)
   y01 <- y01[ok]; probs <- probs[ok]
   pred <- as.integer(probs >= cutoff)
-  tp <- sum(y01 == 1L & pred == 1L)
-  tn <- sum(y01 == 0L & pred == 0L)
-  fp <- sum(y01 == 0L & pred == 1L)
-  fn <- sum(y01 == 1L & pred == 0L)
-  acc <- (tp + tn) / length(y01)
+  tp <- sum(y01 == 1L & pred == 1L); tn <- sum(y01 == 0L & pred == 0L)
+  fp <- sum(y01 == 0L & pred == 1L); fn <- sum(y01 == 1L & pred == 0L)
   sens <- if ((tp + fn) > 0L) tp / (tp + fn) else NA_real_
   spec <- if ((tn + fp) > 0L) tn / (tn + fp) else NA_real_
   prec <- if ((tp + fp) > 0L) tp / (tp + fp) else NA_real_
-  f1 <- if (!is.na(prec) && !is.na(sens) && (prec + sens) > 0) {
-    2 * prec * sens / (prec + sens)
-  } else {
-    NA_real_
-  }
-  brier <- mean((probs - y01)^2)
-  # Mann-Whitney U AUC matching ROCR / Classic logistic
+  f1 <- if (!is.na(prec) && !is.na(sens) && (prec + sens) > 0) 2 * prec * sens / (prec + sens) else NA_real_
   n1 <- sum(y01 == 1L); n0 <- sum(y01 == 0L)
-  auc <- if (n1 > 0L && n0 > 0L) {
-    r <- rank(probs)
-    (sum(r[y01 == 1L]) - n1 * (n1 + 1) / 2) / (n1 * n0)
-  } else {
-    NA_real_
-  }
-  hmeas <- .hmeasure_single(y01, probs)
+  auc <- if (n1 > 0L && n0 > 0L) (sum(rank(probs)[y01 == 1L]) - n1 * (n1 + 1) / 2) / (n1 * n0) else NA_real_
   list(
     confusion = matrix(c(tn, fp, fn, tp), nrow = 2L, byrow = TRUE),
-    accuracy = acc, auc = auc, sensitivity = sens, specificity = spec,
-    precision = prec, f_measure = f1, brier = brier, h_measure = hmeas
+    accuracy = (tp + tn) / length(y01), auc = auc, sensitivity = sens, specificity = spec,
+    precision = prec, f_measure = f1, brier = mean((probs - y01)^2),
+    h_measure = .hmeasure_single(y01, probs)
   )
 }
 
-# Exact matched-model inclusion Bayes factor matching Classic BANOVAcomputMatchedInclusion.
-# which_mat: integer/logical matrix (n_models x p) indicating variable presence.
-# col_groups: optional integer vector of length p grouping multi-level factor dummies together.
-# Delegates to log-space jaspBayesNg::jb_matched_inclusion_bfs while preserving backwards compatibility.
+# Exact matched-model inclusion Bayes factor delegating to log-space jaspBayesNg::jb_matched_inclusion_bfs.
 .matched_inclusion_bfs <- function(post_probs, prior_probs, which_mat, term_names = NULL,
                                    col_groups = NULL, log_post_probs = NULL, log_prior_probs = NULL) {
-  lp <- if (!is.null(log_post_probs)) {
-    as.numeric(log_post_probs)
-  } else {
-    log(pmax(as.numeric(post_probs), 0.0))
-  }
-  lpr <- if (!is.null(log_prior_probs)) {
-    as.numeric(log_prior_probs)
-  } else {
-    log(pmax(as.numeric(prior_probs), 0.0))
-  }
+  lp <- if (!is.null(log_post_probs)) as.numeric(log_post_probs) else log(pmax(as.numeric(post_probs), 0.0))
+  lpr <- if (!is.null(log_prior_probs)) as.numeric(log_prior_probs) else log(pmax(as.numeric(prior_probs), 0.0))
   jaspBayesNg::jb_matched_inclusion_bfs(
-    which_mat = which_mat,
-    log_post_probs = lp,
-    log_prior_probs = lpr,
-    col_groups = col_groups,
-    normalize_matched = TRUE
+    which_mat = which_mat, log_post_probs = lp, log_prior_probs = lpr,
+    col_groups = col_groups, normalize_matched = TRUE
   )
 }
 
-# Self-contained forward / backward / stepwise linear regression engine
-# (no parent.frame(2) hacks).
+# Self-contained forward / backward / stepwise linear regression engine.
 .step_lm_models <- function(dep_s, cand_terms, nuis_terms, o2s, safe_df, w_vec = NULL,
                             intercept = TRUE, method = c("backward", "forward", "stepwise"),
                             crit_type = c("pValue", "fValue"),
@@ -587,23 +630,32 @@
   method <- match.arg(method)
   crit_type <- match.arg(crit_type)
   fit_terms <- function(tlist) {
-    .w <- w_vec
     fit_env <- new.env(parent = asNamespace("stats"))
-    fit_env$safe_df <- safe_df
-    fit_env$.w <- .w
+    fit_env$safe_df <- safe_df; fit_env$.w <- w_vec
     f <- .build_safe_formula(dep_s, tlist, o2s, intercept = intercept, env = fit_env)
-    if (is.null(.w)) {
-      stats::lm(f, data = safe_df)
-    } else {
-      stats::lm(f, data = safe_df, weights = .w)
-    }
+    if (is.null(w_vec)) stats::lm(f, data = safe_df) else stats::lm(f, data = safe_df, weights = .w)
   }
 
-  # Encode term keys for deduping
   t_key <- function(t) paste(t, collapse = "\x1f")
-  cand_keys <- vapply(cand_terms, t_key, character(1L))
-  nuis_keys <- vapply(nuis_terms, t_key, character(1L))
-  pool_terms <- cand_terms[!(cand_keys %in% nuis_keys)]
+  pool_terms <- cand_terms[!(vapply(cand_terms, t_key, character(1L)) %in% vapply(nuis_terms, t_key, character(1L)))]
+
+  find_best_drop <- function(cur_fit, act_idx) {
+    d1 <- stats::drop1(cur_fit, test = "F")
+    best_drop <- NULL
+    worst_val <- if (crit_type == "pValue") -Inf else Inf
+    for (idx in act_idx) {
+      s_term <- .term_to_safe(pool_terms[[idx]], o2s)
+      if (!(s_term %in% rownames(d1))) next
+      fval <- d1[s_term, "F value"]; pval <- d1[s_term, "Pr(>F)"]
+      if (is.na(pval)) return(idx)
+      if (crit_type == "pValue" && pval > p_rem && pval > worst_val) {
+        worst_val <- pval; best_drop <- idx
+      } else if (crit_type == "fValue" && fval < f_rem && fval < worst_val) {
+        worst_val <- fval; best_drop <- idx
+      }
+    }
+    best_drop
+  }
 
   models <- list()
   if (method == "backward") {
@@ -613,37 +665,15 @@
       jaspNg::jasp_check_cancelled()
       act_idx <- which(active)
       if (length(act_idx) == 0L) break
-      cur_fit <- models[[length(models)]]$fit
-      # Drop1 F-test for each active term
-      d1 <- stats::drop1(cur_fit, test = "F")
-      best_drop <- NULL
-      worst_val <- if (crit_type == "pValue") -Inf else Inf
-      for (idx in act_idx) {
-        s_term <- .term_to_safe(pool_terms[[idx]], o2s)
-        if (!(s_term %in% rownames(d1))) next
-        fval <- d1[s_term, "F value"]
-        pval <- d1[s_term, "Pr(>F)"]
-        if (is.na(pval)) {
-          # Aliased term: remove first
-          best_drop <- idx; break
-        }
-        if (crit_type == "pValue" && pval > p_rem && pval > worst_val) {
-          worst_val <- pval; best_drop <- idx
-        } else if (crit_type == "fValue" && fval < f_rem && fval < worst_val) {
-          worst_val <- fval; best_drop <- idx
-        }
-      }
+      best_drop <- find_best_drop(models[[length(models)]]$fit, act_idx)
       if (is.null(best_drop)) break
       active[best_drop] <- FALSE
       next_terms <- c(nuis_terms, pool_terms[active])
       models[[length(models) + 1L]] <- list(terms = next_terms, fit = fit_terms(next_terms))
     }
   } else {
-    # Forward / Stepwise
     active <- rep(FALSE, length(pool_terms))
-    # Null model (nuisance only) if any nuisance or initial baseline
-    base_fit <- fit_terms(nuis_terms)
-    models[[1L]] <- list(terms = nuis_terms, fit = base_fit)
+    models[[1L]] <- list(terms = nuis_terms, fit = fit_terms(nuis_terms))
     repeat {
       jaspNg::jasp_check_cancelled()
       inact_idx <- which(!active)
@@ -657,8 +687,7 @@
       for (idx in inact_idx) {
         s_term <- .term_to_safe(pool_terms[[idx]], o2s)
         if (!(s_term %in% rownames(a1))) next
-        fval <- a1[s_term, "F value"]
-        pval <- a1[s_term, "Pr(>F)"]
+        fval <- a1[s_term, "F value"]; pval <- a1[s_term, "Pr(>F)"]
         if (is.na(pval)) next
         if (crit_type == "pValue" && pval < p_entry && pval < best_val) {
           best_val <- pval; best_add <- idx
@@ -677,21 +706,7 @@
           jaspNg::jasp_check_cancelled()
           act_idx <- which(active)
           if (length(act_idx) <= 1L) break
-          d1 <- stats::drop1(cur_fit, test = "F")
-          best_drop <- NULL
-          worst_val <- if (crit_type == "pValue") -Inf else Inf
-          for (idx in act_idx) {
-            s_term <- .term_to_safe(pool_terms[[idx]], o2s)
-            if (!(s_term %in% rownames(d1))) next
-            fval <- d1[s_term, "F value"]
-            pval <- d1[s_term, "Pr(>F)"]
-            if (is.na(pval)) { best_drop <- idx; break }
-            if (crit_type == "pValue" && pval > p_rem && pval > worst_val) {
-              worst_val <- pval; best_drop <- idx
-            } else if (crit_type == "fValue" && fval < f_rem && fval < worst_val) {
-              worst_val <- fval; best_drop <- idx
-            }
-          }
+          best_drop <- find_best_drop(cur_fit, act_idx)
           if (is.null(best_drop)) break
           active[best_drop] <- FALSE
           next_terms <- c(nuis_terms, pool_terms[active])
@@ -709,21 +724,14 @@
                              intercept = TRUE, method = c("backward", "forward", "stepwise")) {
   method <- match.arg(method)
   fit_terms <- function(tlist) {
-    .w <- w_vec
     fit_env <- new.env(parent = asNamespace("stats"))
-    fit_env$safe_df <- safe_df
-    fit_env$.w <- .w
+    fit_env$safe_df <- safe_df; fit_env$.w <- w_vec
     f <- .build_safe_formula(dep_orig, tlist, o2s, intercept = intercept, env = fit_env)
-    if (is.null(.w)) {
-      stats::glm(f, data = safe_df, family = stats::binomial())
-    } else {
-      stats::glm(f, data = safe_df, family = stats::binomial(), weights = .w)
-    }
+    if (is.null(w_vec)) stats::glm(f, data = safe_df, family = stats::binomial())
+    else stats::glm(f, data = safe_df, family = stats::binomial(), weights = .w)
   }
   t_key <- function(t) paste(t, collapse = "\x1f")
-  nuis_keys <- vapply(nuis_terms, t_key, character(1L))
-  cand_keys <- vapply(cand_terms, t_key, character(1L))
-  pool_terms <- cand_terms[!(cand_keys %in% nuis_keys)]
+  pool_terms <- cand_terms[!(vapply(cand_terms, t_key, character(1L)) %in% vapply(nuis_terms, t_key, character(1L)))]
 
   models <- list()
   if (method == "backward") {
@@ -733,16 +741,11 @@
       jaspNg::jasp_check_cancelled()
       act_idx <- which(active)
       if (length(act_idx) == 0L) break
-      cur_fit <- models[[length(models)]]$fit
-      cur_aic <- stats::AIC(cur_fit)
-      best_drop <- NULL; best_aic <- cur_aic
+      best_drop <- NULL; best_aic <- stats::AIC(models[[length(models)]]$fit)
       for (idx in act_idx) {
         cand_act <- active; cand_act[idx] <- FALSE
-        cand_fit <- fit_terms(c(nuis_terms, pool_terms[cand_act]))
-        ca <- stats::AIC(cand_fit)
-        if (is.finite(ca) && ca < best_aic - 1e-8) {
-          best_aic <- ca; best_drop <- idx
-        }
+        ca <- stats::AIC(fit_terms(c(nuis_terms, pool_terms[cand_act])))
+        if (is.finite(ca) && ca < best_aic - 1e-8) { best_aic <- ca; best_drop <- idx }
       }
       if (is.null(best_drop)) break
       active[best_drop] <- FALSE
@@ -754,23 +757,17 @@
     models[[1L]] <- list(terms = nuis_terms, fit = fit_terms(nuis_terms))
     repeat {
       jaspNg::jasp_check_cancelled()
-      cur_fit <- models[[length(models)]]$fit
-      cur_aic <- stats::AIC(cur_fit)
-      best_action <- NULL; best_idx <- NULL; best_aic <- cur_aic
+      best_action <- NULL; best_idx <- NULL; best_aic <- stats::AIC(models[[length(models)]]$fit)
       for (idx in which(!active)) {
         cand_act <- active; cand_act[idx] <- TRUE
         ca <- stats::AIC(fit_terms(c(nuis_terms, pool_terms[cand_act])))
-        if (is.finite(ca) && ca < best_aic - 1e-8) {
-          best_aic <- ca; best_action <- "add"; best_idx <- idx
-        }
+        if (is.finite(ca) && ca < best_aic - 1e-8) { best_aic <- ca; best_action <- "add"; best_idx <- idx }
       }
       if (method == "stepwise") {
         for (idx in which(active)) {
           cand_act <- active; cand_act[idx] <- FALSE
           ca <- stats::AIC(fit_terms(c(nuis_terms, pool_terms[cand_act])))
-          if (is.finite(ca) && ca < best_aic - 1e-8) {
-            best_aic <- ca; best_action <- "drop"; best_idx <- idx
-          }
+          if (is.finite(ca) && ca < best_aic - 1e-8) { best_aic <- ca; best_action <- "drop"; best_idx <- idx }
         }
       }
       if (is.null(best_action)) break

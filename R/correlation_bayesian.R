@@ -35,22 +35,12 @@ CorrelationBayesianOptions <- jaspNg::jasp_options(
   seed = jaspNg::opt_int(default = 1L)
 )
 
-.format_bf_value <- function(bf10, bf_type) {
-  jaspBayesNg::jb_recode_bf(bf10, bf_type)
-}
-
-.bf_col_label <- function(bf_type) {
-  jaspBayesNg::jb_bf_header(bf_type)
-}
-
 # Gauss hypergeometric 2F1(a, b; c; z) for positive a, b, c > 0 and 0 <= z < 1 (all positive terms).
 .hypergeom_2f1_pos <- function(a, b, c, z) {
   out <- rep(1.0, length(z))
   pos <- is.finite(z) & z > 0.0
   if (!any(pos)) return(out)
-  zp <- z[pos]
-  s <- rep(1.0, length(zp))
-  term <- rep(1.0, length(zp))
+  zp <- z[pos]; s <- rep(1.0, length(zp)); term <- s
   for (k in seq_len(1000L)) {
     term <- term * (a + k - 1.0) * (b + k - 1.0) / (k * (c + k - 1.0)) * zp
     s <- s + term
@@ -62,12 +52,9 @@ CorrelationBayesianOptions <- jaspNg::jasp_options(
 
 # Exact numerical posterior median & equal-tailed credible intervals for the Ly / Jeffreys
 # stretched-Beta Pearson correlation posterior across two-sided, less, and greater hypotheses.
-# Replaces bstats's inaccurate Beta-moment approximation when observed r opposes alternative.
 .pearson_exact_cri <- function(r, n, kappa, ci_level = 0.95) {
   r <- as.numeric(r); n <- as.numeric(n); kappa <- as.numeric(kappa)
-  if (!is.finite(r) || !is.finite(n) || n < 3 || !is.finite(kappa) || kappa <= 0) {
-    return(NULL)
-  }
+  if (!is.finite(r) || !is.finite(n) || n < 3 || !is.finite(kappa) || kappa <= 0) return(NULL)
   if (abs(r) >= 1.0 - 1e-12) {
     sgn <- if (r >= 0) 1.0 else -1.0
     side <- list(lowerCi = sgn, posteriorMedian = sgn, upperCi = sgn)
@@ -83,90 +70,62 @@ CorrelationBayesianOptions <- jaspNg::jasp_options(
     log_1m_rho2 <- -2.0 * (abs(u) + log1p(exp(-2.0 * abs(u))) - log(2.0))
     one_m_rhor <- pmax(1.0 - rho * r, 1e-300)
     z <- pmin(pmax(0.5 * (1.0 + rho * r), 0.0), 1.0 - 1e-15)
-    fz <- .hypergeom_2f1_pos(0.5, 0.5, n - 0.5, z)
-    0.5 * (n - 1.0) * log_1m_rho2 + (1.5 - n) * log(one_m_rhor) + log(fz) - log_f0 +
-      log_prior_const + (a - 1.0) * log_1m_rho2 + log_1m_rho2
+    0.5 * (n - 1.0) * log_1m_rho2 + (1.5 - n) * log(one_m_rhor) +
+      log(.hypergeom_2f1_pos(0.5, 0.5, n - 0.5, z)) - log_f0 +
+      log_prior_const + a * log_1m_rho2
   }
 
   u_hat <- atanh(max(min(r, 1.0 - 1e-12), -1.0 + 1e-12))
   u_se <- 1.0 / sqrt(max(n - 2.0, 1.0))
 
   solve_side <- function(u_lo, u_hi) {
-    # Adaptive support grid concentrating resolution around 0, u_hat, and full domain
     pts <- sort(unique(c(
       seq(u_lo, u_hi, length.out = 161L),
-      if (u_lo <= 0 && u_hi >= 0) {
-        c(0, outer(c(-1, 1), c(1e-5, 1e-4, 5e-4, 2e-3, 1e-2, 5e-2, 0.2, 0.5, 1.0, 2.0), "*"))
-      } else numeric(0),
-      if (u_hat >= u_lo && u_hat <= u_hi) {
-        u_hat + seq(-6, 6, length.out = 49L) * u_se
-      } else numeric(0)
+      if (u_lo <= 0 && u_hi >= 0) c(0, outer(c(-1, 1), c(1e-5, 1e-4, 5e-4, 2e-3, 1e-2, 5e-2, 0.2, 0.5, 1.0, 2.0), "*")) else numeric(0),
+      if (u_hat >= u_lo && u_hat <= u_hi) u_hat + seq(-6, 6, length.out = 49L) * u_se else numeric(0)
     )))
     pts <- pts[pts >= u_lo & pts <= u_hi]
-    lvals <- log_post_u(pts)
-    fin <- is.finite(lvals)
+    lvals <- log_post_u(pts); fin <- is.finite(lvals)
     if (!any(fin)) return(list(lowerCi = NA_real_, posteriorMedian = NA_real_, upperCi = NA_real_))
     lmax <- max(lvals[fin])
     act <- which(fin & lvals >= lmax - 45.0)
-    a_eff <- pts[max(1L, min(act) - 1L)]
-    b_eff <- pts[min(length(pts), max(act) + 1L)]
+    a_eff <- pts[max(1L, min(act) - 1L)]; b_eff <- pts[min(length(pts), max(act) + 1L)]
     if (b_eff <= a_eff) return(list(lowerCi = tanh(a_eff), posteriorMedian = tanh(a_eff), upperCi = tanh(a_eff)))
 
     fn <- function(u) exp(pmax(log_post_u(u) - lmax, -740.0))
-    tot_obj <- tryCatch(
-      stats::integrate(fn, a_eff, b_eff, rel.tol = 1e-11, abs.tol = 1e-14, subdivisions = 200L),
-      error = function(e) NULL
-    )
+    tot_obj <- tryCatch(stats::integrate(fn, a_eff, b_eff, rel.tol = 1e-11, abs.tol = 1e-14, subdivisions = 200L), error = function(e) NULL)
     if (is.null(tot_obj) || !is.finite(tot_obj$value) || tot_obj$value <= 0) {
       return(list(lowerCi = NA_real_, posteriorMedian = NA_real_, upperCi = NA_real_))
     }
     tot <- tot_obj$value
-
     cdf_u <- function(ux) {
       if (ux <= a_eff) return(0.0)
       if (ux >= b_eff) return(1.0)
       stats::integrate(fn, a_eff, ux, rel.tol = 1e-10, abs.tol = 1e-13, subdivisions = 200L)$value / tot
     }
     alpha <- 0.5 * (1.0 - ci_level)
-    find_q <- function(tq) {
-      tryCatch(
-        stats::uniroot(function(u) cdf_u(u) - tq, interval = c(a_eff, b_eff), tol = 1e-9)$root,
-        error = function(e) NA_real_
-      )
-    }
-    list(
-      lowerCi = tanh(find_q(alpha)),
-      posteriorMedian = tanh(find_q(0.5)),
-      upperCi = tanh(find_q(1.0 - alpha))
-    )
+    find_q <- function(tq) tryCatch(stats::uniroot(function(u) cdf_u(u) - tq, interval = c(a_eff, b_eff), tol = 1e-9)$root, error = function(e) NA_real_)
+    list(lowerCi = tanh(find_q(alpha)), posteriorMedian = tanh(find_q(0.5)), upperCi = tanh(find_q(1.0 - alpha)))
   }
 
   u_min <- max(-18.0, min(u_hat - 14.0 * u_se, -6.0))
   u_max <- min(18.0, max(u_hat + 14.0 * u_se, 6.0))
-  list(
-    two.sided = solve_side(u_min, u_max),
-    less = solve_side(u_min, 0.0),
-    greater = solve_side(0.0, u_max)
-  )
+  list(two.sided = solve_side(u_min, u_max), less = solve_side(u_min, 0.0), greater = solve_side(0.0, u_max))
 }
 
-# Bayesian Linearity Test helper + always-cached seeded wrapper (per pair, no df_mat/var_names).
+# Bayesian Linearity Test helper + always-cached seeded wrapper (per pair).
 .bcor_linearity_impl <- function(xv, yv, seed_val = NULL) {
   log_bf <- NA_real_
   if (length(xv) >= 5L && stats::sd(xv) > 0 && stats::sd(yv) > 0 && length(unique(xv)) >= 3L) {
     sub_df <- data.frame(y = yv, x = xv)
-    fit_env <- new.env(parent = asNamespace("stats"))
-    fit_env$sub_df <- sub_df
+    fit_env <- new.env(parent = asNamespace("stats")); fit_env$sub_df <- sub_df
     f_lin <- stats::as.formula("y ~ poly(x, 2)", env = fit_env)
     run_bas <- function() {
       tryCatch(
-        BAS::bas.lm(
-          formula = f_lin,
-          data = sub_df,
-          prior = "JZS",
-          alpha = 0.354^2,
-          modelprior = BAS::beta.binomial(1, 1),
-          renormalize = TRUE
+        jaspNg::jasp_with_sandbox_guards(
+          BAS::bas.lm(formula = f_lin, data = sub_df, prior = "JZS", alpha = 0.354^2,
+                      modelprior = BAS::beta.binomial(1, 1), renormalize = TRUE),
+          single_core = TRUE, null_device = TRUE
         ),
         error = function(e) NULL
       )
@@ -187,70 +146,56 @@ CorrelationBayesianOptions <- jaspNg::jasp_options(
   .bcor_linearity_impl(xv, yv, seed_val)
 }
 
-# Core bcor.test per (pair, method), independent of alternative, ci_level, and bf_type (no raw x/y stored).
+# Core bcor.test per (pair, method), independent of alternative, ci_level, and bf_type.
 .bcor_core_pair_impl <- function(xv, yv, method, prior_width, seed_val = NULL) {
   if (length(xv) < 3L || stats::sd(xv) == 0 || stats::sd(yv) == 0) return(NULL)
   kappa <- as.numeric(prior_width)
   run_bcor <- function() {
-    if (identical(method, "spearman")) {
-      # Latent normal rank approximation avoids unimplemented bstats Spearman warning
-      rx <- stats::qnorm((rank(xv) - 0.5) / length(xv))
-      ry <- stats::qnorm((rank(yv) - 0.5) / length(yv))
-      obj <- tryCatch(bstats::bcor.test(rx, ry, method = "pearson", kappa = kappa, ciValue = 0.95),
-                      error = function(e) NULL)
-      if (!is.null(obj)) {
-        obj$pearson_r_used <- obj$two.sided$stat
-        r_sp <- stats::cor(xv, yv, method = "spearman")
-        for (s in c("two.sided", "less", "greater")) obj[[s]]$stat <- r_sp
-        obj$method <- "spearman"
+    jaspNg::jasp_with_sandbox_guards({
+      if (identical(method, "spearman")) {
+        rx <- stats::qnorm((rank(xv) - 0.5) / length(xv))
+        ry <- stats::qnorm((rank(yv) - 0.5) / length(yv))
+        obj <- tryCatch(bstats::bcor.test(rx, ry, method = "pearson", kappa = kappa, ciValue = 0.95), error = function(e) NULL)
+        if (!is.null(obj)) {
+          obj$pearson_r_used <- obj$two.sided$stat
+          r_sp <- stats::cor(xv, yv, method = "spearman")
+          for (s in c("two.sided", "less", "greater")) obj[[s]]$stat <- r_sp
+          obj$method <- "spearman"
+        }
+        obj
+      } else {
+        obj <- tryCatch(bstats::bcor.test(xv, yv, method = method, kappa = kappa, ciValue = 0.95), error = function(e) NULL)
+        if (!is.null(obj) && identical(method, "pearson")) obj$pearson_r_used <- obj$two.sided$stat
+        obj
       }
-      obj
-    } else {
-      obj <- tryCatch(
-        bstats::bcor.test(xv, yv, method = method, kappa = kappa, ciValue = 0.95),
-        error = function(e) NULL
-      )
-      if (!is.null(obj) && identical(method, "pearson")) {
-        obj$pearson_r_used <- obj$two.sided$stat
-      }
-      obj
-    }
+    }, single_core = TRUE, null_device = TRUE)
   }
   jaspNg::jasp_with_optional_seed(!is.null(seed_val), seed_val, run_bcor())
 }
 
-.bcor_core_pair_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(
-    xv, yv, method, prior_width) {
+.bcor_core_pair_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(xv, yv, method, prior_width) {
   .bcor_core_pair_impl(xv, yv, method, prior_width, seed_val = NULL)
 }
 
-.bcor_spearman_step <- jaspNg::jasp_step(cache = "always") %jasp% function(
-    xv, yv, prior_width, seed_val) {
+.bcor_spearman_step <- jaspNg::jasp_step(cache = "always") %jasp% function(xv, yv, prior_width, seed_val) {
   .bcor_core_pair_impl(xv, yv, "spearman", prior_width, seed_val)
 }
 
 .run_bcor_pair <- function(xv, yv, method, prior_width, set_seed, seed) {
   if (identical(method, "spearman")) {
-    if (isTRUE(set_seed)) {
-      .bcor_spearman_step(xv = xv, yv = yv, prior_width = prior_width, seed_val = as.integer(seed))
-    } else {
-      .bcor_core_pair_impl(xv = xv, yv = yv, method = "spearman", prior_width = prior_width, seed_val = NULL)
-    }
+    if (isTRUE(set_seed)) .bcor_spearman_step(xv = xv, yv = yv, prior_width = prior_width, seed_val = as.integer(seed))
+    else .bcor_core_pair_impl(xv = xv, yv = yv, method = "spearman", prior_width = prior_width, seed_val = NULL)
   } else {
     .bcor_core_pair_step(xv = xv, yv = yv, method = method, prior_width = prior_width)
   }
 }
 
 # Cached credible interval recomputation per (pair, method) when ci_level changes (and exact Pearson CrI always).
-.bcor_ci_pair_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(
-    bf_obj, method, ci_level, prior_width) {
+.bcor_ci_pair_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(bf_obj, method, ci_level, prior_width) {
   if (is.null(bf_obj)) return(NULL)
   if (method %in% c("pearson", "spearman")) {
     r_use <- if (!is.null(bf_obj$pearson_r_used)) bf_obj$pearson_r_used else bf_obj$two.sided$stat
-    ci_obj <- tryCatch(
-      .pearson_exact_cri(r = r_use, n = bf_obj$two.sided$n, kappa = as.numeric(prior_width), ci_level = ci_level),
-      error = function(e) NULL
-    )
+    ci_obj <- tryCatch(.pearson_exact_cri(r = r_use, n = bf_obj$two.sided$n, kappa = as.numeric(prior_width), ci_level = ci_level), error = function(e) NULL)
     if (!is.null(ci_obj)) {
       for (s in c("two.sided", "less", "greater")) {
         if (is.finite(ci_obj[[s]]$lowerCi)) bf_obj[[s]]$lowerCi <- ci_obj[[s]]$lowerCi
@@ -258,8 +203,7 @@ CorrelationBayesianOptions <- jaspNg::jasp_options(
         if (is.finite(ci_obj[[s]]$posteriorMedian)) bf_obj[[s]]$posteriorMedian <- ci_obj[[s]]$posteriorMedian
       }
     } else if (abs(ci_level - 0.95) >= 1e-8 && is.finite(bf_obj$betaA) && is.finite(bf_obj$betaB)) {
-      ci_fb <- tryCatch(bstats::computePearsonCredibleInterval(bf_obj$betaA, bf_obj$betaB, ciValue = ci_level),
-                        error = function(e) NULL)
+      ci_fb <- tryCatch(bstats::computePearsonCredibleInterval(bf_obj$betaA, bf_obj$betaB, ciValue = ci_level), error = function(e) NULL)
       if (!is.null(ci_fb)) {
         for (s in c("two.sided", "less", "greater")) {
           bf_obj[[s]]$lowerCi <- ci_fb[[s]]$lowerCi
@@ -272,12 +216,8 @@ CorrelationBayesianOptions <- jaspNg::jasp_options(
   }
   if (identical(method, "kendall") && abs(ci_level - 0.95) >= 1e-8) {
     ci_obj <- tryCatch(bstats::computeKendallCredibleInterval(
-      n = bf_obj$two.sided$n,
-      tauObs = bf_obj$two.sided$stat,
-      kappa = as.numeric(prior_width),
-      var = 1,
-      ciValue = ci_level,
-      h0 = if (!is.null(bf_obj$h0)) bf_obj$h0 else 0
+      n = bf_obj$two.sided$n, tauObs = bf_obj$two.sided$stat, kappa = as.numeric(prior_width),
+      var = 1, ciValue = ci_level, h0 = bf_obj$h0 %||% 0
     ), error = function(e) NULL)
     if (!is.null(ci_obj)) {
       for (s in c("two.sided", "less", "greater")) {
@@ -290,20 +230,47 @@ CorrelationBayesianOptions <- jaspNg::jasp_options(
   bf_obj
 }
 
-# Separate cached posterior / robustness / sequential line steps (rob/seq take pre-CI bf_obj without alt_r).
+# Separate cached posterior / robustness / sequential line steps.
 .bcor_post_line_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(bf_obj, alt_r) {
   if (is.null(bf_obj)) return(NULL)
-  tryCatch(bstats::computeCorPosteriorLine(bf_obj, alternative = alt_r), error = function(e) NULL)
+  tryCatch(jaspNg::jasp_with_sandbox_guards(bstats::computeCorPosteriorLine(bf_obj, alternative = alt_r)), error = function(e) NULL)
 }
 
 .bcor_rob_line_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(bf_obj) {
   if (is.null(bf_obj)) return(NULL)
-  tryCatch(bstats::computeCorRobustnessLine(bf_obj), error = function(e) NULL)
+  tryCatch(jaspNg::jasp_with_sandbox_guards(bstats::computeCorRobustnessLine(bf_obj)), error = function(e) NULL)
 }
 
 .bcor_seq_line_step <- jaspNg::jasp_step(cache = "auto") %jasp% function(x, y, bf_obj) {
   if (is.null(bf_obj)) return(NULL)
-  tryCatch(bstats::computeCorSequentialLine(x, y, bf_obj), error = function(e) NULL)
+  tryCatch(jaspNg::jasp_with_sandbox_guards(bstats::computeCorSequentialLine(x, y, bf_obj)), error = function(e) NULL)
+}
+
+# Shared Prior & Posterior builder for both Matrix lower panels and Pair plots.
+.bcor_prior_post_plot <- function(pl, sided, alt_r, alt_hyp, stat_lbl, opts,
+                                  show_pizza, show_sd, show_cri, width, height) {
+  if (is.null(pl) || is.null(pl$xDomain) || length(pl$xDomain) < 2L) return(NULL)
+  keep <- if (identical(alt_r, "greater")) pl$xDomain >= 0 else if (identical(alt_r, "less")) pl$xDomain <= 0 else rep(TRUE, length(pl$xDomain))
+  jaspGraphsNg::jg_prior_and_posterior(
+    x = pl$xDomain[keep],
+    prior_density = pl$priorLine[keep],
+    posterior_density = pl$posteriorLine[keep],
+    bf10 = pl$bf,
+    median = if (!is.null(sided) && is.finite(sided$posteriorMedian)) sided$posteriorMedian else pl$posteriorMedian,
+    ci_lower = if (!is.null(sided) && is.finite(sided$lowerCi)) sided$lowerCi else pl$lowerCi,
+    ci_upper = if (!is.null(sided) && is.finite(sided$upperCi)) sided$upperCi else pl$upperCi,
+    ci_level = opts$ci_level,
+    prior_at_zero = pl$priorAtH0,
+    posterior_at_zero = pl$posteriorAtH0,
+    parameter_label = stat_lbl,
+    hypothesis = alt_hyp,
+    bf_type = opts$bayes_factor_type,
+    show_pizza = isTRUE(show_pizza),
+    show_savage_dickey = isTRUE(show_sd),
+    show_cri = isTRUE(show_cri),
+    width = as.integer(width),
+    height = as.integer(height)
+  )
 }
 
 CorrelationBayesian <- jaspNg::jasp_analysis(
@@ -315,10 +282,11 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
   report <- jaspNg::jasp_report()
   if (length(vars) < 2L) return(report)
 
-  methods <- character(0)
-  if (isTRUE(opts$pearson)) methods <- c(methods, "pearson")
-  if (isTRUE(opts$spearman)) methods <- c(methods, "spearman")
-  if (isTRUE(opts$kendall)) methods <- c(methods, "kendall")
+  methods <- c(
+    if (isTRUE(opts$pearson)) "pearson",
+    if (isTRUE(opts$spearman)) "spearman",
+    if (isTRUE(opts$kendall)) "kendall"
+  )
   if (length(methods) == 0L) {
     report$callout("noMethod", "Please select at least one correlation method.", level = "info")
     return(report)
@@ -326,31 +294,24 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
 
   ext <- .extract_df(data, vars, complete = FALSE)
   amap <- .make_alias_map(ext$df, vars, data)
-  v_safe <- unname(amap$o2s[vars])
-  df_mat <- amap$safe_df[, v_safe, drop = FALSE]
+  df_mat <- amap$safe_df[, unname(amap$o2s[vars]), drop = FALSE]
   disp_vars <- unname(amap$o2d[vars])
   p <- length(vars)
 
-  prior_w <- suppressWarnings(as.numeric(opts$prior_width))
-  if (is.na(prior_w) || prior_w < 0.003) prior_w <- 1.0
+  pw_check <- jaspNg::jasp_coerce_numeric(opts$prior_width, error_mode = "list")
+  prior_w <- if (isTRUE(pw_check$ok) && length(pw_check$value) == 1L && is.finite(pw_check$value) && pw_check$value >= 0.003) {
+    pw_check$value
+  } else 1.0
 
-  df_work <- if (identical(opts$na_action, "listwise")) {
-    df_mat[stats::complete.cases(df_mat), , drop = FALSE]
-  } else {
-    df_mat
-  }
-
+  df_work <- if (identical(opts$na_action, "listwise")) df_mat[stats::complete.cases(df_mat), , drop = FALSE] else df_mat
   need_ci <- isTRUE(opts$ci) || isTRUE(opts$posterior_median) || isTRUE(opts$prior_posterior_plot)
-  pair_xy <- list()
-  core <- list()
-  ci_res <- list()
+  pair_xy <- list(); core <- list(); ci_res <- list()
   for (i in seq_len(p - 1L)) {
     for (j in (i + 1L):p) {
       jaspNg::jasp_check_cancelled()
       key <- paste0(i, ":", j)
       ok <- stats::complete.cases(df_work[[i]], df_work[[j]])
-      xv <- as.numeric(df_work[[i]][ok])
-      yv <- as.numeric(df_work[[j]][ok])
+      xv <- as.numeric(df_work[[i]][ok]); yv <- as.numeric(df_work[[j]][ok])
       pair_xy[[key]] <- list(i = i, j = j, x = xv, y = yv, n = length(xv))
       core[[key]] <- list(n = length(xv), methods = list())
       ci_res[[key]] <- list()
@@ -358,20 +319,15 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
         jaspNg::jasp_check_cancelled()
         bf_raw <- .run_bcor_pair(xv, yv, m, prior_w, opts$set_seed, opts$seed)
         core[[key]]$methods[[m]] <- bf_raw
-        ci_res[[key]][[m]] <- if (need_ci) {
-          .bcor_ci_pair_step(bf_raw, method = m, ci_level = opts$ci_level, prior_width = prior_w)
-        } else {
-          bf_raw
-        }
+        ci_res[[key]][[m]] <- if (need_ci) .bcor_ci_pair_step(bf_raw, method = m, ci_level = opts$ci_level, prior_width = prior_w) else bf_raw
       }
     }
   }
 
   alt_r <- switch(opts$alternative, twoSided = "two.sided", greater = "greater", less = "less")
   alt_hyp <- switch(opts$alternative, twoSided = "two-sided", greater = "greater", less = "less")
-  bf_lbl <- .bf_col_label(opts$bayes_factor_type)
+  bf_lbl <- jaspBayesNg::jb_bf_header(opts$bayes_factor_type, hypothesis = alt_hyp)
   ci_pct <- round(opts$ci_level * 100)
-
   method_lbls <- c(pearson = "Pearson", spearman = "Spearman", kendall = "Kendall")
   stat_lbls <- c(pearson = "Pearson's r", spearman = "Spearman's rho", kendall = "Kendall's tau B")
 
@@ -386,12 +342,8 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
     for (m in methods) {
       over_m <- if (length(methods) > 1L) method_lbls[[m]] else NULL
       cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(m, "_stat"), stat_lbls[[m]], type = "number", overtitle = over_m)
-      if (isTRUE(opts$bayes_factor_report)) {
-        cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(m, "_bf"), bf_lbl, type = "number", overtitle = over_m)
-      }
-      if (isTRUE(opts$posterior_median)) {
-        cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(m, "_med"), "Posterior Median", type = "number", overtitle = over_m)
-      }
+      if (isTRUE(opts$bayes_factor_report)) cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(m, "_bf"), bf_lbl, type = "number", overtitle = over_m)
+      if (isTRUE(opts$posterior_median)) cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(m, "_med"), "Posterior Median", type = "number", overtitle = over_m)
       if (isTRUE(opts$ci)) {
         cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(m, "_lower"), sprintf("Lower %g%% CI", ci_pct), type = "number", overtitle = over_m)
         cols[[length(cols) + 1L]] <- jaspNg::jasp_col(paste0(m, "_upper"), sprintf("Upper %g%% CI", ci_pct), type = "number", overtitle = over_m)
@@ -401,19 +353,14 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
     rows <- list()
     for (i in seq_len(p - 1L)) {
       for (j in (i + 1L):p) {
-        key <- paste0(i, ":", j)
-        rec <- ci_res[[key]]
+        key <- paste0(i, ":", j); rec <- ci_res[[key]]
         row <- list(variable1 = disp_vars[i], separator = "-", variable2 = disp_vars[j])
         if (isTRUE(opts$sample_size)) row$n <- core[[key]]$n
         for (m in methods) {
           sided <- if (!is.null(rec[[m]])) rec[[m]][[alt_r]] else NULL
           row[[paste0(m, "_stat")]] <- if (!is.null(sided)) sided$stat else NA_real_
-          if (isTRUE(opts$bayes_factor_report)) {
-            row[[paste0(m, "_bf")]] <- if (!is.null(sided)) .format_bf_value(sided$bf, opts$bayes_factor_type) else NA_real_
-          }
-          if (isTRUE(opts$posterior_median)) {
-            row[[paste0(m, "_med")]] <- if (!is.null(sided)) sided$posteriorMedian else NA_real_
-          }
+          if (isTRUE(opts$bayes_factor_report)) row[[paste0(m, "_bf")]] <- if (!is.null(sided)) jaspBayesNg::jb_recode_bf(sided$bf, opts$bayes_factor_type) else NA_real_
+          if (isTRUE(opts$posterior_median)) row[[paste0(m, "_med")]] <- if (!is.null(sided)) sided$posteriorMedian else NA_real_
           if (isTRUE(opts$ci)) {
             row[[paste0(m, "_lower")]] <- if (!is.null(sided)) sided$lowerCi else NA_real_
             row[[paste0(m, "_upper")]] <- if (!is.null(sided)) sided$upperCi else NA_real_
@@ -424,40 +371,25 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
     }
     report$table("corBayesTable", "Bayesian Correlation Pairs", columns = cols, rows = rows)
   } else {
-    # Matrix display matching Classic stacked subrows (safe column keys v1..vp)
     cols <- c(
-      list(
-        jaspNg::jasp_col("variable", "Variable", type = "string"),
-        jaspNg::jasp_col("itemColumn", "", type = "string")
-      ),
+      list(jaspNg::jasp_col("variable", "Variable", type = "string"), jaspNg::jasp_col("itemColumn", "", type = "string")),
       lapply(seq_len(p), function(j) jaspNg::jasp_col(paste0("v", j), disp_vars[j], type = "number"))
     )
-
     rows <- list()
     for (i in seq_len(p)) {
-      sub_items <- character(0)
-      if (isTRUE(opts$sample_size)) sub_items <- c(sub_items, "n")
+      sub_items <- if (isTRUE(opts$sample_size)) "n" else character(0)
       for (m in methods) {
-        sub_items <- c(sub_items, stat_lbls[[m]])
-        if (isTRUE(opts$bayes_factor_report)) sub_items <- c(sub_items, paste0(method_lbls[[m]], " ", bf_lbl))
-        if (isTRUE(opts$posterior_median)) sub_items <- c(sub_items, paste0(method_lbls[[m]], " Posterior median"))
-        if (isTRUE(opts$ci)) {
-          sub_items <- c(sub_items, paste0(method_lbls[[m]], " Upper ", ci_pct, "% CI"),
-                         paste0(method_lbls[[m]], " Lower ", ci_pct, "% CI"))
-        }
+        sub_items <- c(sub_items, stat_lbls[[m]],
+                       if (isTRUE(opts$bayes_factor_report)) paste0(method_lbls[[m]], " ", bf_lbl),
+                       if (isTRUE(opts$posterior_median)) paste0(method_lbls[[m]], " Posterior median"),
+                       if (isTRUE(opts$ci)) c(paste0(method_lbls[[m]], " Upper ", ci_pct, "% CI"), paste0(method_lbls[[m]], " Lower ", ci_pct, "% CI")))
       }
       for (s_idx in seq_along(sub_items)) {
         item_lbl <- sub_items[s_idx]
-        row <- list(
-          variable = if (s_idx == 1L) paste0(i, ". ", disp_vars[i]) else "",
-          itemColumn = item_lbl
-        )
+        row <- list(variable = if (s_idx == 1L) paste0(i, ". ", disp_vars[i]) else "", itemColumn = item_lbl)
         for (j in seq_len(p)) {
           ck <- paste0("v", j)
-          if (j <= i) {
-            row[[ck]] <- NA_real_
-            next
-          }
+          if (j <= i) { row[[ck]] <- NA_real_; next }
           key <- paste0(i, ":", j)
           if (item_lbl == "n") {
             row[[ck]] <- as.numeric(core[[key]]$n)
@@ -466,17 +398,11 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
             for (m in methods) {
               sided <- if (!is.null(ci_res[[key]][[m]])) ci_res[[key]][[m]][[alt_r]] else NULL
               if (is.null(sided)) next
-              if (item_lbl == stat_lbls[[m]]) {
-                val_out <- sided$stat; break
-              } else if (item_lbl == paste0(method_lbls[[m]], " ", bf_lbl)) {
-                val_out <- .format_bf_value(sided$bf, opts$bayes_factor_type); break
-              } else if (item_lbl == paste0(method_lbls[[m]], " Posterior median")) {
-                val_out <- sided$posteriorMedian; break
-              } else if (item_lbl == paste0(method_lbls[[m]], " Upper ", ci_pct, "% CI")) {
-                val_out <- sided$upperCi; break
-              } else if (item_lbl == paste0(method_lbls[[m]], " Lower ", ci_pct, "% CI")) {
-                val_out <- sided$lowerCi; break
-              }
+              if (item_lbl == stat_lbls[[m]]) { val_out <- sided$stat; break }
+              if (item_lbl == paste0(method_lbls[[m]], " ", bf_lbl)) { val_out <- jaspBayesNg::jb_recode_bf(sided$bf, opts$bayes_factor_type); break }
+              if (item_lbl == paste0(method_lbls[[m]], " Posterior median")) { val_out <- sided$posteriorMedian; break }
+              if (item_lbl == paste0(method_lbls[[m]], " Upper ", ci_pct, "% CI")) { val_out <- sided$upperCi; break }
+              if (item_lbl == paste0(method_lbls[[m]], " Lower ", ci_pct, "% CI")) { val_out <- sided$lowerCi; break }
             }
             row[[ck]] <- val_out
           }
@@ -488,224 +414,130 @@ CorrelationBayesian <- jaspNg::jasp_analysis(
   }
 
   # Optional Bayesian Linearity Test (Quadratic vs. Linear BAS comparison)
-  if (isTRUE(opts$linearity_test)) {
-    lin_rows <- lapply(pair_xy, function(pr_xy) {
+  if (isTRUE(opts$linearity_test) && length(pair_xy) > 0L) {
+    lbfs <- vapply(pair_xy, function(pr_xy) {
       jaspNg::jasp_check_cancelled()
-      lbf <- if (isTRUE(opts$set_seed)) {
-        .bcor_linearity_step(pr_xy$x, pr_xy$y, as.integer(opts$seed))
-      } else {
-        .bcor_linearity_impl(pr_xy$x, pr_xy$y, seed_val = NULL)
-      }
-      val <- if (is.finite(lbf)) {
-        jaspBayesNg::jb_recode_bf(NA_real_, opts$bayes_factor_type, log_bf10 = lbf)
-      } else {
-        NA_real_
-      }
-      list(
-        pair = paste0(disp_vars[pr_xy$j], " - ", disp_vars[pr_xy$i]),
-        bf_quad = val
-      )
-    })
-    lin_rows <- unname(lin_rows)
-    if (length(lin_rows) > 0L) {
-      lin_fn_txt <- if (opts$bayes_factor_type == "BF01") {
-        "Evidence shown in favor of a linear model (l) against a quadratic model (q)."
-      } else {
-        "Evidence shown in favor of a quadratic model (q) against a linear model (l)."
-      }
-      report$table(
-        "linearityTable",
-        "Linearity Test",
-        columns = list(
-          jaspNg::jasp_col("pair", "Pair", type = "string"),
-          jaspNg::jasp_col("bf_quad", paste0("Quadratic vs. Linear (", bf_lbl, ")"), type = "number")
-        ),
-        rows = lin_rows,
-        footnotes = lin_fn_txt
-      )
+      if (isTRUE(opts$set_seed)) .bcor_linearity_step(pr_xy$x, pr_xy$y, as.integer(opts$seed))
+      else .bcor_linearity_impl(pr_xy$x, pr_xy$y, seed_val = NULL)
+    }, numeric(1L))
+    lin_df <- data.frame(
+      pair = vapply(pair_xy, function(pr_xy) paste0(disp_vars[pr_xy$j], " - ", disp_vars[pr_xy$i]), character(1L)),
+      bf_quad = ifelse(is.finite(lbfs), jaspBayesNg::jb_recode_bf(NA_real_, opts$bayes_factor_type, log_bf10 = lbfs), NA_real_),
+      stringsAsFactors = FALSE
+    )
+    lin_bf_lbl <- jaspBayesNg::jb_bf_header(opts$bayes_factor_type)
+    lin_fn_txt <- if (opts$bayes_factor_type == "BF01") {
+      "Evidence shown in favor of a linear model (l) against a quadratic model (q)."
+    } else {
+      "Evidence shown in favor of a quadratic model (q) against a linear model (l)."
     }
+    report$table("linearityTable", "Linearity Test", columns = list(
+      jaspNg::jasp_col("pair", "Pair", type = "string"),
+      jaspNg::jasp_col("bf_quad", paste0("Quadratic vs. Linear (", lin_bf_lbl, ")"), type = "number")
+    ), rows = lin_df, footnotes = lin_fn_txt)
   }
 
   # Matrix Plot (upper scatter, diagonal histogram/label, lower posterior curves)
   if (isTRUE(opts$matrix_plot)) {
     m_first <- methods[1L]
-    use_ranks_m <- !isTRUE(opts$pearson)
     lower_panels <- list()
     if (isTRUE(opts$matrix_plot_posterior)) {
-      max_pm <- min(p, 6L)
-      for (i in seq.int(2L, max_pm)) {
+      for (i in seq.int(2L, min(p, 6L))) {
         for (j in seq_len(i - 1L)) {
           key_m <- paste0(j, ":", i)
-          bf_m_raw <- core[[key_m]]$methods[[m_first]]
           bf_m <- ci_res[[key_m]][[m_first]]
-          rec_m <- core[[key_m]]
-          if (!is.null(bf_m) && !is.null(rec_m) && rec_m$n >= 3L) {
-            pl_m <- .bcor_post_line_step(bf_obj = bf_m_raw, alt_r = alt_r)
-            sided_m <- bf_m[[alt_r]]
-            if (!is.null(pl_m) && !is.null(pl_m$xDomain) && length(pl_m$xDomain) >= 2L) {
-              keep_m <- if (identical(alt_r, "greater")) {
-                pl_m$xDomain >= 0
-              } else if (identical(alt_r, "less")) {
-                pl_m$xDomain <= 0
-              } else {
-                rep(TRUE, length(pl_m$xDomain))
-              }
-              med_m <- if (!is.null(sided_m) && is.finite(sided_m$posteriorMedian)) sided_m$posteriorMedian else pl_m$posteriorMedian
-              lo_m <- if (!is.null(sided_m) && is.finite(sided_m$lowerCi)) sided_m$lowerCi else pl_m$lowerCi
-              hi_m <- if (!is.null(sided_m) && is.finite(sided_m$upperCi)) sided_m$upperCi else pl_m$upperCi
-              lower_panels[[sprintf("%d,%d", i, j)]] <- jaspGraphsNg::jg_prior_and_posterior(
-                x = pl_m$xDomain[keep_m],
-                prior_density = pl_m$priorLine[keep_m],
-                posterior_density = pl_m$posteriorLine[keep_m],
-                bf10 = pl_m$bf,
-                median = med_m,
-                ci_lower = lo_m,
-                ci_upper = hi_m,
-                ci_level = opts$ci_level,
-                prior_at_zero = pl_m$priorAtH0,
-                posterior_at_zero = pl_m$posteriorAtH0,
-                parameter_label = stat_lbls[[m_first]],
-                hypothesis = alt_hyp,
-                bf_type = opts$bayes_factor_type,
-                show_pizza = FALSE,
-                show_savage_dickey = FALSE,
-                show_cri = FALSE,
-                width = 145L,
-                height = 145L
-              )
-            }
+          if (!is.null(bf_m) && core[[key_m]]$n >= 3L) {
+            pl_m <- .bcor_post_line_step(bf_obj = core[[key_m]]$methods[[m_first]], alt_r = alt_r)
+            panel <- .bcor_prior_post_plot(pl_m, bf_m[[alt_r]], alt_r, alt_hyp, stat_lbls[[m_first]],
+                                           opts, FALSE, FALSE, FALSE, 145L, 145L)
+            if (!is.null(panel)) lower_panels[[sprintf("%d,%d", i, j)]] <- panel
           }
         }
       }
     }
     grid_mp <- jaspGraphsNg::jg_correlation_matrix_grid(
-      columns       = df_mat,
-      var_labels    = disp_vars,
-      show_density  = isTRUE(opts$matrix_plot_density),
-      cell_size     = 145L,
-      use_ranks     = use_ranks_m,
-      lower_panels  = lower_panels,
-      scatter_upper = TRUE
+      columns = df_mat, var_labels = disp_vars, show_density = isTRUE(opts$matrix_plot_density),
+      cell_size = 145L, use_ranks = !isTRUE(opts$pearson),
+      lower_panels = lower_panels, scatter_upper = TRUE
     )
     if (!is.null(grid_mp)) report$plot("matrixPlot", "Correlation Matrix Plot", grid_mp, width = 480L, height = 440L)
   }
 
   # Pair-level Plots (Prior/Posterior, Robustness, Sequential, Scatter)
-  any_pair_plot <- any(isTRUE(opts$scatter_plot), isTRUE(opts$prior_posterior_plot),
-                       isTRUE(opts$bf_robustness_plot), isTRUE(opts$bf_sequential_plot))
-  if (any_pair_plot) {
+  if (any(isTRUE(opts$scatter_plot), isTRUE(opts$prior_posterior_plot),
+          isTRUE(opts$bf_robustness_plot), isTRUE(opts$bf_sequential_plot))) {
     pair_items <- opts$variable_pairs
-    if (length(pair_items) == 0L && p == 2L) {
-      pair_items <- list(c(vars[1L], vars[2L]))
-    }
+    if (length(pair_items) == 0L && p == 2L) pair_items <- list(c(vars[1L], vars[2L]))
     use_ranks_pair <- !isTRUE(opts$pearson)
     for (pk in seq_along(pair_items)) {
       pr <- unlist(pair_items[[pk]], recursive = TRUE, use.names = FALSE)
       if (length(pr) < 2L) next
       i_idx <- match(pr[1L], vars); j_idx <- match(pr[2L], vars)
       if (is.na(i_idx) || is.na(j_idx) || i_idx == j_idx) next
-      a <- min(i_idx, j_idx); b <- max(i_idx, j_idx)
-      key <- paste0(a, ":", b)
+      a <- min(i_idx, j_idx); b <- max(i_idx, j_idx); key <- paste0(a, ":", b)
       pm <- opts$pairs_method
-      # Reuse computed bcor object if pairsMethod was selected, else run dedicated cached pair step
       x_p <- pair_xy[[key]]$x; y_p <- pair_xy[[key]]$y
-      bf_raw_obj <- core[[key]]$methods[[pm]]
-      bf_obj <- ci_res[[key]][[pm]]
+      bf_raw_obj <- core[[key]]$methods[[pm]]; bf_obj <- ci_res[[key]][[pm]]
       if (is.null(bf_raw_obj)) {
         bf_raw_obj <- .run_bcor_pair(x_p, y_p, pm, prior_w, opts$set_seed, opts$seed)
-        bf_obj <- if (need_ci) {
-          .bcor_ci_pair_step(bf_raw_obj, method = pm, ci_level = opts$ci_level, prior_width = prior_w)
-        } else {
-          bf_raw_obj
-        }
+        bf_obj <- if (need_ci) .bcor_ci_pair_step(bf_raw_obj, method = pm, ci_level = opts$ci_level, prior_width = prior_w) else bf_raw_obj
       }
       pair_lbl <- paste0(.col_disp(data, pr[1L]), " - ", .col_disp(data, pr[2L]))
 
       if (isTRUE(opts$scatter_plot)) {
         ok <- stats::complete.cases(df_mat[[a]], df_mat[[b]])
-        xp <- as.numeric(df_mat[[a]][ok])
-        yp <- as.numeric(df_mat[[b]][ok])
-        xlbl <- disp_vars[a]
-        ylbl <- disp_vars[b]
+        xp <- as.numeric(df_mat[[a]][ok]); yp <- as.numeric(df_mat[[b]][ok])
+        xlbl <- disp_vars[a]; ylbl <- disp_vars[b]
         if (isTRUE(use_ranks_pair) && length(xp) > 0L) {
-          xp <- rank(xp, ties.method = "average")
-          yp <- rank(yp, ties.method = "average")
-          xlbl <- paste0("Ranks of ", xlbl)
-          ylbl <- paste0("Ranks of ", ylbl)
+          xp <- rank(xp, ties.method = "average"); yp <- rank(yp, ties.method = "average")
+          xlbl <- paste0("Ranks of ", xlbl); ylbl <- paste0("Ranks of ", ylbl)
         }
         sp <- jaspGraphsNg::jg_scatter(
-          x = xp, y = yp, row_ids = ext$row_ids[ok],
-          x_label = xlbl, y_label = ylbl,
+          x = xp, y = yp, row_ids = ext$row_ids[ok], x_label = xlbl, y_label = ylbl,
           regression = TRUE, regression_type = "linear", regression_ci = !isTRUE(use_ranks_pair),
           width = 460L, height = 340L
         )
         report$plot(paste0("scatterPair_", pk), paste0("Scatterplot: ", pair_lbl), sp, width = 460L, height = 340L)
       }
 
-      if (!is.null(bf_raw_obj) && (isTRUE(opts$prior_posterior_plot) || isTRUE(opts$bf_robustness_plot) || isTRUE(opts$bf_sequential_plot))) {
-        pl <- if (isTRUE(opts$prior_posterior_plot)) .bcor_post_line_step(bf_obj = bf_raw_obj, alt_r = alt_r) else NULL
-        rl <- if (isTRUE(opts$bf_robustness_plot)) .bcor_rob_line_step(bf_obj = bf_raw_obj) else NULL
-        sl <- if (isTRUE(opts$bf_sequential_plot)) .bcor_seq_line_step(x = x_p, y = y_p, bf_obj = bf_raw_obj) else NULL
+      if (!is.null(bf_raw_obj)) {
         sided <- bf_obj[[alt_r]]
-
-        if (isTRUE(opts$prior_posterior_plot) && !is.null(pl)) {
-          keep <- if (identical(alt_r, "greater")) {
-            pl$xDomain >= 0
-          } else if (identical(alt_r, "less")) {
-            pl$xDomain <= 0
-          } else {
-            rep(TRUE, length(pl$xDomain))
+        if (isTRUE(opts$prior_posterior_plot)) {
+          pl <- .bcor_post_line_step(bf_obj = bf_raw_obj, alt_r = alt_r)
+          pp_plt <- .bcor_prior_post_plot(
+            pl, sided, alt_r, alt_hyp, stat_lbls[[pm]], opts,
+            isTRUE(opts$prior_posterior_plot_additional_testing_info),
+            isTRUE(opts$prior_posterior_plot_additional_testing_info),
+            isTRUE(opts$prior_posterior_plot_additional_estimation_info),
+            480L, 300L
+          )
+          if (!is.null(pp_plt)) report$plot(paste0("priorPost_", pk), paste0("Prior and Posterior: ", pair_lbl), pp_plt, width = 480L, height = 300L)
+        }
+        if (isTRUE(opts$bf_robustness_plot)) {
+          rl <- .bcor_rob_line_step(bf_obj = bf_raw_obj)
+          if (!is.null(rl)) {
+            rob_plt <- jaspGraphsNg::jg_bf_robustness(
+              rscale = rl$kappaDomain, bf10 = rl[[alt_r]]$robustnessLine,
+              user_rscale = prior_w, user_bf10 = sided$bf,
+              hypothesis = alt_hyp, bf_type = opts$bayes_factor_type,
+              show_max_bf = isTRUE(opts$bf_robustness_plot_additional_info),
+              show_pizza = isTRUE(opts$bf_robustness_plot_additional_info),
+              width = 480L, height = 320L
+            )
+            report$plot(paste0("bfRob_", pk), paste0("BF Robustness: ", pair_lbl), rob_plt, width = 480L, height = 320L)
           }
-          med_use <- if (!is.null(sided) && is.finite(sided$posteriorMedian)) sided$posteriorMedian else pl$posteriorMedian
-          lo_use <- if (!is.null(sided) && is.finite(sided$lowerCi)) sided$lowerCi else pl$lowerCi
-          hi_use <- if (!is.null(sided) && is.finite(sided$upperCi)) sided$upperCi else pl$upperCi
-          pp_plt <- jaspGraphsNg::jg_prior_and_posterior(
-            x = pl$xDomain[keep],
-            prior_density = pl$priorLine[keep],
-            posterior_density = pl$posteriorLine[keep],
-            bf10 = pl$bf,
-            median = med_use,
-            ci_lower = lo_use,
-            ci_upper = hi_use,
-            ci_level = opts$ci_level,
-            prior_at_zero = pl$priorAtH0,
-            posterior_at_zero = pl$posteriorAtH0,
-            parameter_label = stat_lbls[[pm]],
-            hypothesis = alt_hyp,
-            bf_type = opts$bayes_factor_type,
-            show_pizza = isTRUE(opts$prior_posterior_plot_additional_testing_info),
-            show_savage_dickey = isTRUE(opts$prior_posterior_plot_additional_testing_info),
-            show_cri = isTRUE(opts$prior_posterior_plot_additional_estimation_info),
-            width = 480L, height = 300L
-          )
-          report$plot(paste0("priorPost_", pk), paste0("Prior and Posterior: ", pair_lbl), pp_plt, width = 480L, height = 300L)
         }
-
-        if (isTRUE(opts$bf_robustness_plot) && !is.null(rl)) {
-          rob_plt <- jaspGraphsNg::jg_bf_robustness(
-            rscale = rl$kappaDomain,
-            bf10 = rl[[alt_r]]$robustnessLine,
-            user_rscale = prior_w,
-            user_bf10 = sided$bf,
-            hypothesis = alt_hyp,
-            bf_type = opts$bayes_factor_type,
-            show_max_bf = isTRUE(opts$bf_robustness_plot_additional_info),
-            show_pizza = isTRUE(opts$bf_robustness_plot_additional_info),
-            width = 480L, height = 320L
-          )
-          report$plot(paste0("bfRob_", pk), paste0("BF Robustness: ", pair_lbl), rob_plt, width = 480L, height = 320L)
-        }
-
-        if (isTRUE(opts$bf_sequential_plot) && !is.null(sl)) {
-          seq_plt <- jaspGraphsNg::jg_bf_sequential(
-            n = sl$nDomain,
-            bf10 = sl[[alt_r]]$sequentialLine,
-            hypothesis = alt_hyp,
-            bf_type = opts$bayes_factor_type,
-            show_pizza = isTRUE(opts$bf_sequential_plot_additional_info),
-            width = 480L, height = 320L
-          )
-          report$plot(paste0("bfSeq_", pk), paste0("Sequential Analysis: ", pair_lbl), seq_plt, width = 480L, height = 320L)
+        if (isTRUE(opts$bf_sequential_plot)) {
+          sl <- .bcor_seq_line_step(x = x_p, y = y_p, bf_obj = bf_raw_obj)
+          if (!is.null(sl)) {
+            seq_plt <- jaspGraphsNg::jg_bf_sequential(
+              n = sl$nDomain, bf10 = sl[[alt_r]]$sequentialLine,
+              hypothesis = alt_hyp, bf_type = opts$bayes_factor_type,
+              show_pizza = isTRUE(opts$bf_sequential_plot_additional_info),
+              width = 480L, height = 320L
+            )
+            report$plot(paste0("bfSeq_", pk), paste0("Sequential Analysis: ", pair_lbl), seq_plt, width = 480L, height = 320L)
+          }
         }
       }
     }
