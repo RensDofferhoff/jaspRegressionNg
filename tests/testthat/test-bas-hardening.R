@@ -339,3 +339,120 @@ test_that("Consolidation: opt_ci percent normalization, jg_correlation_matrix_gr
   mc_models <- vapply(r_blm$table("modelComparisonTable")$rows, `[[`, character(1L), "Models")
   expect_true(any(grepl("Null model \\(incl\\. nuisance\\)", mc_models)))
 })
+
+# ==============================================================================
+# Wave 1 Vision P0 Fixes: BAS Cumulative Model Probabilities & BLogReg Q-Q Plot
+# ==============================================================================
+test_that("Wave 1 P0: modelProbabilitiesPlot uses Model Search Order and padded y-domain", {
+  set.seed(601L)
+  n <- 120L
+  x1 <- stats::rnorm(n)
+  x2 <- stats::rnorm(n)
+  x3 <- stats::rnorm(n)
+  y <- 2.0 + 1.5 * x1 - 1.2 * x2 + 0.9 * x3 + stats::rnorm(n, sd = 0.35)
+  df <- data.frame(y = y, x1 = x1, x2 = x2, x3 = x3)
+
+  r <- jaspNg::jasp_test_run(RegressionLinearBayesian, data = df, options = list(
+    dependent = "y", covariates = c("x1", "x2", "x3"),
+    priorRegressionCoefficients = "jzs", jzsRScale = 0.354,
+    modelPrior = "betaBinomial",
+    modelProbabilitiesPlot = TRUE, qqPlot = TRUE,
+    setSeed = TRUE, seed = 601L
+  ), encoded = TRUE)
+  jaspNg::expect_valid_document(r$document)
+  jaspNg::expect_no_leaked_tokens(r$document)
+
+  spec <- r$plot("modelProbabilitiesPlot")$spec
+  expect_length(spec$layer, 2L)
+  vals <- spec$layer[[1L]]$data$values
+  orders <- as.integer(vals$order)
+  cum_ps <- as.numeric(vals$cum_p)
+  expect_equal(orders, seq_len(8L))
+  # Starts near 0 at Null model (search order 1) and rises monotonically to 1.0
+  expect_lt(cum_ps[1L], 0.01)
+  expect_equal(cum_ps[length(cum_ps)], 1.0, tolerance = 1e-9)
+  expect_true(all(diff(cum_ps) >= -1e-12))
+
+  enc <- spec$layer[[1L]]$encoding
+  expect_identical(enc$x$title, "Model Search Order")
+  expect_equal(enc$x$axis$tickMinStep, 1L)
+  expect_identical(enc$x$scale$zero, FALSE)
+  expect_identical(enc$y$title, "Cumulative Probability")
+  expect_equal(as.numeric(unlist(enc$y$scale$domain)), c(-0.05, 1.05))
+  expect_identical(enc$y$scale$nice, FALSE)
+  expect_identical(spec$layer[[1L]]$mark$interpolate, "monotone")
+  expect_true(isTRUE(spec$layer[[1L]]$mark$clip))
+  expect_true(isTRUE(spec$layer[[2L]]$mark$clip))
+
+  # Linear BMA Q-Q plot keeps Standardized Residuals
+  qq_spec <- r$plot("qqPlot")$spec
+  expect_identical(qq_spec$layer[[2L]]$encoding$y$title, "Standardized Residuals")
+
+  # Single-model edge case (only nuisance predictor)
+  r_one <- jaspNg::jasp_test_run(RegressionLinearBayesian, data = df, options = list(
+    dependent = "y", covariates = "x1",
+    modelTerms = list(list(components = list("x1"), isNuisance = TRUE)),
+    modelProbabilitiesPlot = TRUE
+  ))
+  jaspNg::expect_valid_document(r_one$document)
+  sp1 <- r_one$plot("modelProbabilitiesPlot")$spec
+  expect_equal(as.numeric(unlist(sp1$layer[[1L]]$encoding$x$scale$domain)), c(0.5, 1.5))
+})
+
+test_that("Wave 1 P0: RegressionLogisticBayesian Q-Q plot uses continuous Dunn-Smyth quantile residuals", {
+  set.seed(704L)
+  n <- 80L
+  x1 <- stats::rnorm(n)
+  x2 <- stats::rnorm(n)
+  arm <- factor(ifelse(stats::rnorm(n) > 0, "Zebra", "Alpha"), levels = c("Zebra", "Alpha"))
+  eta <- 0.2 + 0.6 * x1 - 0.5 * x2 + ifelse(arm == "Alpha", 0.4, -0.4)
+  y_bin <- factor(ifelse(stats::runif(n) < stats::plogis(eta), "Yes", "No"), levels = c("No", "Yes"))
+  df <- stats::setNames(
+    data.frame(y_bin, x1, x2, arm, check.names = FALSE),
+    c("Outcome?", "Dosage [mg]", "Pre-Test \u03bc", "Arm (\u03b1/\u03b2)")
+  )
+
+  opts <- list(
+    dependent = "Outcome?",
+    covariates = c("Dosage [mg]", "Pre-Test \u03bc"),
+    factors = "Arm (\u03b1/\u03b2)",
+    modelTerms = list(
+      list(components = list("Dosage [mg]"), isNuisance = FALSE),
+      list(components = list("Pre-Test \u03bc"), isNuisance = FALSE),
+      list(components = list("Arm (\u03b1/\u03b2)"), isNuisance = FALSE)
+    ),
+    priorRegressionCoefficients = "robust",
+    modelPrior = "betaBinomial",
+    qqPlot = TRUE,
+    setSeed = TRUE,
+    seed = 704L
+  )
+
+  r1 <- jaspNg::jasp_test_run(RegressionLogisticBayesian, data = df, options = opts, encoded = TRUE)
+  r2 <- jaspNg::jasp_test_run(RegressionLogisticBayesian, data = df, options = opts, encoded = TRUE)
+  jaspNg::expect_valid_document(r1$document)
+  jaspNg::expect_no_leaked_tokens(r1$document)
+
+  sp1 <- r1$plot("qqPlot")$spec
+  sp2 <- r2$plot("qqPlot")$spec
+  expect_identical(sp1$layer[[2L]]$encoding$y$title, "Quantile Residuals")
+
+  pts1 <- sp1$layer[[2L]]$data$values
+  pts2 <- sp2$layer[[2L]]$data$values
+  samp1 <- as.numeric(pts1$sample)
+  theo1 <- as.numeric(pts1$theoretical)
+  samp2 <- as.numeric(pts2$sample)
+
+  expect_equal(samp1, samp2, tolerance = 1e-12)
+  expect_true(all(is.finite(samp1)))
+  # Continuous around zero (no bimodal binary split gap between -0.85 and +0.65)
+  expect_gte(sum(samp1 > -0.6 & samp1 < 0.6), 15L)
+  expect_gt(stats::cor(theo1, samp1), 0.95)
+
+  # Unseeded run succeeds cleanly
+  opts_unseeded <- opts
+  opts_unseeded$setSeed <- FALSE
+  r_u <- jaspNg::jasp_test_run(RegressionLogisticBayesian, data = df, options = opts_unseeded)
+  jaspNg::expect_valid_document(r_u$document)
+  expect_false(is.null(r_u$plot("qqPlot")))
+})

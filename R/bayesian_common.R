@@ -386,6 +386,32 @@
   list(fitted = fits, res_sds = res_sds)
 }
 
+# Dunn & Smyth (1996) randomized quantile residuals for binary Bernoulli outcomes.
+# Uses a portable Park-Miller-Stockmeyer MINSTD LCG (a = 48271, m = 2^31 - 1, exact in
+# IEEE-754 53-bit double arithmetic) so seeded runs match Python NG bit-for-bit.
+.bernoulli_quantile_residuals <- function(y_obs, p_hat, seed) {
+  y <- as.numeric(y_obs)
+  p <- pmin(pmax(as.numeric(p_hat), 1e-12), 1.0 - 1e-12)
+  n <- length(y)
+  if (n == 0L) return(numeric(0))
+
+  m <- 2147483647
+  a <- 48271
+  s <- (abs(as.numeric(seed)) %% (m - 1)) + 1
+  for (i in 1:5) s <- (a * s) %% m
+  v <- numeric(n)
+  for (i in seq_len(n)) {
+    s <- (a * s) %% m
+    v[i] <- s / m
+  }
+
+  lo <- ifelse(y > 0.5, 1.0 - p, 0.0)
+  hi <- ifelse(y > 0.5, 1.0, 1.0 - p)
+  u <- pmin(pmax(lo + (hi - lo) * v, 1e-15), 1.0 - 1e-15)
+  out <- stats::qnorm(u)
+  ifelse(is.finite(y) & is.finite(p), out, NA_real_)
+}
+
 # Shared table & plot emission pipeline for Bayesian Linear and Logistic Regression.
 .bas_emit_report <- function(report, bas_res, opts, data, amap, dep, rids,
                              y_obs, covs, facs = character(0), is_logistic = FALSE,
@@ -676,14 +702,8 @@
   }
 
   if (isTRUE(opts$model_probabilities_plot) && length(post_probs) > 0L) {
-    df_m <- data.frame(rank = seq_along(post_probs), cum_p = cumsum(sort(as.numeric(post_probs), decreasing = TRUE)))
-    p <- jaspGraphsNg::jg_curve_with_bands(
-      df = df_m, x = "rank", y = "cum_p", points_df = df_m,
-      x_label = "Model Rank", y_label = "Cumulative Model Probability",
-      y_scale = jaspGraphsNg::vl_scale(domain = c(0.0, 1.0)),
-      width = 460L, height = 300L
-    )
-    report$plot("modelProbabilitiesPlot", "Cumulative Model Probabilities", p)
+    p <- .plot_bayesian_model_probs(post_probs, width = 460L, height = 300L)
+    if (!is.null(p)) report$plot("modelProbabilitiesPlot", "Cumulative Model Probabilities", p)
   }
 
   if (isTRUE(opts$residuals_vs_fitted_plot) && !is.null(pred_info)) {
@@ -692,10 +712,22 @@
     if (!is.null(p)) report$plot("residualsVsFittedPlot", "Residuals vs. Fitted (Model Averaged)", p)
   }
 
-  if (isTRUE(opts$qq_plot) && !is.null(pred_info) && sum(is.finite(pred_info$residuals)) >= 2L) {
-    p <- jaspGraphsNg::jg_qq_plot(pred_info$residuals, row_ids = rids,
-                                  y_label = "Standardized Residuals", standardize = TRUE)
-    report$plot("qqPlot", "Q-Q Plot of Model Averaged Residuals", p)
+  if (isTRUE(opts$qq_plot) && !is.null(pred_info)) {
+    if (isTRUE(is_logistic)) {
+      qq_seed <- if (isTRUE(opts$set_seed)) as.integer(opts$seed) else sample.int(2147483646L, 1L)
+      qq_vals <- .bernoulli_quantile_residuals(y_obs, pred_info$fitted, qq_seed)
+      qq_y_label <- "Quantile Residuals"
+      qq_std <- FALSE
+    } else {
+      qq_vals <- pred_info$residuals
+      qq_y_label <- "Standardized Residuals"
+      qq_std <- TRUE
+    }
+    if (sum(is.finite(qq_vals)) >= 2L) {
+      p <- jaspGraphsNg::jg_qq_plot(qq_vals, row_ids = rids,
+                                    y_label = qq_y_label, standardize = qq_std)
+      report$plot("qqPlot", "Q-Q Plot of Model Averaged Residuals", p)
+    }
   }
 
   # 6. ExportBayesian Outputs

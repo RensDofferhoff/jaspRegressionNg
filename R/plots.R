@@ -260,6 +260,50 @@
   )
 }
 
+# Cumulative model probabilities over BAS Model Search Order (padded y-domain avoids dot clipping).
+.plot_bayesian_model_probs <- function(post_probs, width = 460L, height = 300L) {
+  pp <- as.numeric(post_probs)
+  n_m <- length(pp)
+  if (n_m == 0L) return(NULL)
+  df_m <- data.frame(
+    order = seq_len(n_m),
+    cum_p = cumsum(pp),
+    stringsAsFactors = FALSE
+  )
+  x_sc <- if (n_m <= 1L) {
+    jaspGraphsNg::vl_scale(domain = c(0.5, 1.5), zero = FALSE, nice = FALSE)
+  } else {
+    jaspGraphsNg::vl_scale(zero = FALSE, nice = FALSE, padding = 12)
+  }
+  x_enc <- jaspGraphsNg::vl_q(
+    "order",
+    title = "Model Search Order",
+    axis = jaspGraphsNg::vl_axis(tickMinStep = 1L),
+    scale = x_sc
+  )
+  y_enc <- jaspGraphsNg::vl_q(
+    "cum_p",
+    title = "Cumulative Probability",
+    axis = jaspGraphsNg::vl_axis(values = c(0.0, 0.25, 0.5, 0.75, 1.0), format = ".2f"),
+    scale = jaspGraphsNg::vl_scale(domain = c(-0.05, 1.05), nice = FALSE)
+  )
+  line_layer <- jaspGraphsNg::vl_chart(df_m) |>
+    jaspGraphsNg::vl_mark_line(strokeWidth = 2.0, interpolate = "monotone", clip = TRUE) |>
+    jaspGraphsNg::vl_encode(x = x_enc, y = y_enc, order = jaspGraphsNg::vl_q("order"))
+  pt_layer <- jaspGraphsNg::vl_chart(df_m) |>
+    jaspGraphsNg::vl_mark_point(filled = TRUE, size = 55, clip = TRUE) |>
+    jaspGraphsNg::vl_encode(
+      x = x_enc,
+      y = y_enc,
+      tooltip = list(
+        jaspGraphsNg::vl_tooltip("order:Q", format = "d", title = "Model Search Order"),
+        jaspGraphsNg::vl_tooltip("cum_p:Q", format = ".4f", title = "Cumulative Probability")
+      )
+    )
+  jaspGraphsNg::vl_layer(line_layer, pt_layer) |>
+    jaspGraphsNg::vl_properties(width = as.integer(width), height = as.integer(height))
+}
+
 # Residual or partial-residual plot for a categorical/factor predictor
 # (preserves factor level ordering via jasp_factor_levels).
 .plot_factor_residuals <- function(fac_vec, y, row_ids = NULL, x_label = "Factor",
